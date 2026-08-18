@@ -2,22 +2,26 @@ import z from 'schemastery'
 import type Schema from 'schemastery'
 import { QuotaRouterError } from './errors.ts'
 import type {
-  CandidateConfig,
   ProfileConfig,
   QuotaRouterConfig,
   ResolvedCandidate,
   ResolvedProfile,
   ResolvedQuotaRouterConfig,
+  ResolvedSource,
+  RouteTarget,
+  SourceConfig,
   SourceTier,
 } from './types.ts'
 
 const SOURCE_TIERS: readonly SourceTier[] = ['free', 'subscription', 'unlimited', 'quota', 'payg', 'paid', 'manual', 'emergency']
 
-const targetSchema = z.object({
+const sourceSchema = z.object({
+  id: z.string(),
   provider: z.string(),
-  model: z.string(),
-  reasoningEffort: z.string(),
-  sourceTier: z.string(),
+  name: z.string(),
+  tier: z.string(),
+  priority: z.number(),
+  enabled: z.boolean(),
   autoEligible: z.boolean(),
 })
 
@@ -25,7 +29,8 @@ const profileSchema = z.object({
   id: z.string(),
   enabled: z.boolean().default(true),
   keywords: z.array(z.string()).default([]),
-  candidates: z.array(targetSchema).default([]),
+  modelBySource: z.dict(z.any()).default({}),
+  reasoningEffort: z.string(),
 })
 
 export const Config = z.object({
@@ -34,6 +39,7 @@ export const Config = z.object({
   transientFailureThreshold: z.number().default(2),
   cooldownMs: z.number().default(60_000),
   ledgerLimit: z.number().default(200),
+  sources: z.array(sourceSchema).default([]),
   profiles: z.array(profileSchema).default([]),
 }) as unknown as Schema<QuotaRouterConfig> & ((value: QuotaRouterConfig) => QuotaRouterConfig)
 
@@ -49,16 +55,33 @@ function tier(value: string | undefined, path: string): SourceTier {
   return normalized
 }
 
-function candidate(raw: CandidateConfig, path: string): ResolvedCandidate {
-  const sourceTier = tier(raw.sourceTier, `${path}.sourceTier`)
-  const autoEligible = raw.autoEligible !== false && sourceTier !== 'manual' && sourceTier !== 'emergency'
+function source(raw: SourceConfig, index: number, ids: Set<string>): ResolvedSource {
+  const path = `sources[${index}]`
+  const id = text(raw.id, `${path}.id`)
+  if (ids.has(id)) throw new QuotaRouterError('CONFIG', `duplicate source id "${id}"`)
+  ids.add(id)
+  const tierValue = tier(raw.tier, `${path}.tier`)
+  const autoEligible = raw.autoEligible !== false && tierValue !== 'manual' && tierValue !== 'emergency' && raw.enabled !== false
   return {
+    id,
     provider: text(raw.provider, `${path}.provider`),
-    model: text(raw.model, `${path}.model`),
-    ...(raw.reasoningEffort?.trim() ? { reasoningEffort: raw.reasoningEffort.trim() } : {}),
-    sourceTier,
+    name: raw.name?.trim() || id,
+    tier: tierValue,
+    priority: raw.priority,
+    enabled: raw.enabled !== false,
     autoEligible,
   }
+}
+
+function routeTargetOf(value: string | RouteTarget, path: string): { model: string; reasoningEffort?: string } {
+  if (typeof value === 'string') return { model: text(value, path) }
+  if (typeof value === 'object' && value !== null) {
+    return {
+      model: text(value.model, `${path}.model`),
+      ...(value.reasoningEffort?.trim() ? { reasoningEffort: value.reasoningEffort.trim() } : {}),
+    }
+  }
+  throw new QuotaRouterError('CONFIG', `${path} must be a model name string or { model, reasoningEffort? }`)
 }
 
 function profile(raw: ProfileConfig, index: number, ids: Set<string>): ResolvedProfile {
@@ -68,9 +91,9 @@ function profile(raw: ProfileConfig, index: number, ids: Set<string>): ResolvedP
   ids.add(id)
   const keywords = (raw.keywords ?? []).map((value) => value.trim()).filter(Boolean)
   if (keywords.length === 0) throw new QuotaRouterError('CONFIG', `${path}.keywords must not be empty`)
-  const candidates = (raw.candidates ?? []).map((value, candidateIndex) => candidate(value, `${path}.candidates[${candidateIndex}]`))
-  if (candidates.length === 0) throw new QuotaRouterError('CONFIG', `${path}.candidates must not be empty`)
-  return { id, enabled: raw.enabled !== false, keywords, candidates }
+  const modelBySource = raw.modelBySource ?? {}
+  if (Object.keys(modelBySource).length === 0) throw new QuotaRouterError('CONFIG', `${path}.modelBySource must not be empty`)
+  return { id, enabled: raw.enabled !== false, keywords, candidates: [] }
 }
 
 export function resolveConfig(raw: QuotaRouterConfig = {}): ResolvedQuotaRouterConfig {
@@ -80,13 +103,45 @@ export function resolveConfig(raw: QuotaRouterConfig = {}): ResolvedQuotaRouterC
   if (!Number.isInteger(threshold) || threshold < 1) throw new QuotaRouterError('CONFIG', 'transientFailureThreshold must be a positive integer')
   if (!Number.isFinite(cooldownMs) || cooldownMs < 1) throw new QuotaRouterError('CONFIG', 'cooldownMs must be positive')
   if (!Number.isInteger(ledgerLimit) || ledgerLimit < 1) throw new QuotaRouterError('CONFIG', 'ledgerLimit must be a positive integer')
-  const ids = new Set<string>()
+
+  const sourceIds = new Set<string>()
+  const sources = (raw.sources ?? []).map((value, index) => source(value, index, sourceIds))
+
+  const profileIds = new Set<string>()
+  const profiles = (raw.profiles ?? []).map((value, index) => profile(value, index, profileIds))
+
+  // Expand each profile's modelBySource into a candidate list, ordered by the
+  // global source-chain priority (lowest priority number first). provider is
+  // taken from each source; model comes from the profile's modelBySource map.
+  for (const profile of profiles) {
+    const rawProfile = (raw.profiles ?? []).find((value) => value.id === profile.id)
+    const bySource = rawProfile?.modelBySource ?? {}
+    const ordered = [...sources]
+      .sort((a, b) => a.priority - b.priority)
+      .filter((s) => s.enabled && Object.prototype.hasOwnProperty.call(bySource, s.id))
+    const candidates: ResolvedCandidate[] = ordered.map((s) => {
+      const value = bySource[s.id]
+      if (value === undefined) throw new QuotaRouterError('CONFIG', `profiles[${profile.id}].modelBySource[${s.id}] is missing`)
+      const target = routeTargetOf(value, `profiles[${profile.id}].modelBySource[${s.id}]`)
+      return {
+        sourceId: s.id,
+        provider: s.provider,
+        model: target.model,
+        ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+        sourceTier: s.tier,
+        autoEligible: s.autoEligible,
+      }
+    })
+    profile.candidates = candidates
+  }
+
   return {
     enabled: raw.enabled !== false,
     matchCase: raw.matchCase === true,
     transientFailureThreshold: threshold,
     cooldownMs,
     ledgerLimit,
-    profiles: (raw.profiles ?? []).map((value, index) => profile(value, index, ids)),
+    sources,
+    profiles,
   }
 }

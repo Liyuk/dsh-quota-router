@@ -3,58 +3,89 @@ import { resolveConfig } from '../src/config.ts'
 import { classifyFailure, initialDecision, matchProfile, nextDecision, routeKey } from '../src/router.ts'
 
 const config = resolveConfig({
+  sources: [
+    { id: 'opencode', provider: 'opencode', tier: 'free', priority: 1 },
+    { id: 'opencode-go', provider: 'opencode-go', tier: 'subscription', priority: 2 },
+    { id: 'token-share', provider: 'token-share', tier: 'unlimited', priority: 3 },
+    { id: 'starchasing', provider: 'starchasing', tier: 'paid', priority: 4, autoEligible: false },
+  ],
   profiles: [
     {
       id: 'hard-coding',
       keywords: ['性能优化', 'deadlock'],
-      candidates: [
-        { provider: 'opencode-go', model: 'mimo-v2.5', sourceTier: 'subscription' },
-        { provider: 'token-share', model: 'gpt-5.6-terra', sourceTier: 'unlimited' },
-      ],
+      modelBySource: {
+        'opencode-go': 'mimo-v2.5',
+        'token-share': 'gpt-5.6-terra',
+        'starchasing': 'gpt-5.6-terra',
+      },
     },
     {
       id: 'coding',
       keywords: ['修复', 'bug'],
-      candidates: [
-        { provider: 'opencode-go', model: 'mimo-v2.5', sourceTier: 'subscription' },
-        { provider: 'token-share', model: 'gpt-5.6-luna', sourceTier: 'unlimited' },
-      ],
+      modelBySource: {
+        'opencode-go': 'mimo-v2.5',
+        'token-share': 'gpt-5.6-luna',
+        'starchasing': 'gpt-5.6-terra',
+      },
     },
     {
       id: 'simple',
       keywords: ['翻译'],
-      candidates: [
-        { provider: 'opencode', model: 'mimo-v2.5-free', sourceTier: 'free' },
-        { provider: 'token-share', model: 'gpt-5.4-mini', sourceTier: 'unlimited' },
-        { provider: 'starchasing', model: 'gpt-5.6-terra', sourceTier: 'paid', autoEligible: false },
-      ],
+      modelBySource: {
+        'opencode': 'mimo-v2.5-free',
+        'token-share': 'gpt-5.4-mini',
+        'starchasing': 'gpt-5.6-terra',
+      },
     },
   ],
 })
 
-describe('quota candidate-chain routing', () => {
+describe('quota source-chain routing (sources + modelBySource)', () => {
+  it('expands modelBySource into candidates ordered by global source priority', () => {
+    const simple = config.profiles.find((profile) => profile.id === 'simple')!
+    // sources priority: opencode(1) < token-share(3) < starchasing(4)
+    expect(simple.candidates.map((c) => c.sourceId)).toEqual(['opencode', 'token-share', 'starchasing'])
+    expect(simple.candidates.map((c) => c.provider)).toEqual(['opencode', 'token-share', 'starchasing'])
+    expect(simple.candidates.map((c) => c.model)).toEqual(['mimo-v2.5-free', 'gpt-5.4-mini', 'gpt-5.6-terra'])
+  })
+
   it('honors ordered first-match profile selection', () => {
     expect(matchProfile(config.profiles, '帮我修复这个性能优化 bug', false)?.id).toBe('hard-coding')
     expect(matchProfile(config.profiles, '帮我修复这个 bug', false)?.id).toBe('coding')
   })
 
-  it('keeps the profile identity when shared primary routes need distinct fallbacks', () => {
+  it('keeps the task identity so shared primary routes get distinct modelBySource fallbacks', () => {
     const coding = config.profiles.find((profile) => profile.id === 'coding')!
     const hard = config.profiles.find((profile) => profile.id === 'hard-coding')!
     const healthy = () => false
     const ordinary = initialDecision(coding, healthy)!
     const difficult = initialDecision(hard, healthy)!
-    expect(ordinary.selection).toEqual(difficult.selection)
-    expect(nextDecision(coding, ordinary, healthy)?.selection).toMatchObject({ model: 'gpt-5.6-luna' })
-    expect(nextDecision(hard, difficult, healthy)?.selection).toMatchObject({ model: 'gpt-5.6-terra' })
+    // both start on the same subscription source/model
+    expect(ordinary.selection).toEqual({ provider: 'opencode-go', model: 'mimo-v2.5' })
+    expect(difficult.selection).toEqual({ provider: 'opencode-go', model: 'mimo-v2.5' })
+    // but fall forward to different unlimited models: coding→luna, hard→terra
+    expect(nextDecision(coding, ordinary, healthy)?.selection).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-luna' })
+    expect(nextDecision(hard, difficult, healthy)?.selection).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-terra' })
   })
 
-  it('skips cooled-down and auto-ineligible candidates', () => {
+  it('skips cooled-down and paid(auto-ineligible) candidates', () => {
     const simple = config.profiles.find((profile) => profile.id === 'simple')!
-    const coolingFirst = (candidate: { provider: string; model: string }) => routeKey(candidate) === 'opencode/mimo-v2.5-free/'
-    expect(initialDecision(simple, coolingFirst)?.selection).toMatchObject({ model: 'gpt-5.4-mini' })
+    const coolingFree = (candidate: { provider: string; model: string }) => routeKey(candidate) === 'opencode/mimo-v2.5-free/'
+    // free is cooling → falls to token-share/mini; paid starchasing is never auto-picked
+    expect(initialDecision(simple, coolingFree)?.selection).toMatchObject({ provider: 'token-share', model: 'gpt-5.4-mini' })
     const allCooling = () => true
+    // paid candidate is autoEligible:false, so after free+mini are cooling there is no auto route
     expect(initialDecision(simple, allCooling)).toBeUndefined()
+  })
+
+  it('never auto-selects a paid source', () => {
+    const coding = config.profiles.find((profile) => profile.id === 'coding')!
+    // subscription source is cooling; expected to skip it and land on unlimited; paid stays out
+    const subscriptionCooling = (candidate: { provider: string }) => candidate.provider === 'opencode-go'
+    expect(initialDecision(coding, subscriptionCooling)?.selection.provider).toBe('token-share')
+    // even with all cheaper sources cooling, paid must never be auto-selected
+    const freeUnlimitedCooling = (candidate: { provider: string }) => candidate.provider !== 'starchasing'
+    expect(initialDecision(coding, freeUnlimitedCooling)).toBeUndefined()
   })
 
   it('classifies stable, transient and unrelated failures conservatively', () => {
@@ -65,14 +96,15 @@ describe('quota candidate-chain routing', () => {
     expect(classifyFailure({ code: 'CONTEXT_WINDOW_EXCEEDED' })).toBe('other')
   })
 
-  it('rejects manual and emergency candidates from auto routing', () => {
-    expect(resolveConfig({
-      profiles: [{
-        id: 'manual-only', keywords: ['manual'], candidates: [
-          { provider: 'p', model: 'manual', sourceTier: 'manual' },
-          { provider: 'p', model: 'emergency', sourceTier: 'emergency' },
-        ],
-      }],
-    }).profiles[0]?.candidates.every((candidate) => candidate.autoEligible === false)).toBe(true)
+  it('rejects manual and emergency sources from auto routing', () => {
+    const resolved = resolveConfig({
+      sources: [
+        { id: 'paid', provider: 'p', tier: 'paid', priority: 1, autoEligible: false },
+        { id: 'manual', provider: 'p', tier: 'manual', priority: 2 },
+        { id: 'emergency', provider: 'p', tier: 'emergency', priority: 3 },
+      ],
+      profiles: [{ id: 't', keywords: ['t'], modelBySource: { paid: 'p1', manual: 'p2', emergency: 'p3' } }],
+    })
+    expect(resolved.profiles[0]?.candidates.every((candidate) => candidate.autoEligible === false)).toBe(true)
   })
 })

@@ -2,7 +2,7 @@
 
 A policy-only multi-source model router for DeepSeek Harness.
 
-It routes a user message to a named task profile, then selects the first healthy, auto-eligible route from that profile's ordered candidate chain. This is designed for mixed **free / subscription / unlimited / low-price / manual emergency** model sources.
+It routes a user message to a named task profile, then selects the first healthy, auto-eligible source on that profile's candidate chain. The chain is built from a **global source priority list** (`sources`) combined with a **per-task model mapping** (`profiles[].modelBySource`) — two orthogonal dimensions. This is designed for a "cost-source 薅羊毛" workflow across mixed **free / subscription / unlimited / low-price / manual emergency** model sources.
 
 ## Why it exists
 

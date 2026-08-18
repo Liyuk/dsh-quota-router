@@ -1,6 +1,6 @@
 {
   "name": "@liyuk/dsh-quota-router",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Policy-only multi-source quota router for DeepSeek Harness: deterministic task profiles, ordered candidate chains, health-aware fallback, and observable decisions.",
   "type": "module",
   "packageManager": "pnpm@11.21.0",

@@ -19,8 +19,8 @@ function createHarness(config: object) {
       describe: () => [{ ns: registeredNs, user: ctx._user }],
     },
     llm: {
-      listProviders: () => [{ id: 'opencode-go' }, { id: 'token-share' }],
-      resolveModelInfo: async () => ({}),
+      listProviders: () => [{ id: 'opencode' }, { id: 'opencode-go' }, { id: 'token-share' }, { id: 'starchasing' }],
+      resolveModelInfo: async (p: string, m: string) => { if (!p || !m) throw new Error('missing'); return {} },
       resolveCallConfig: async (value: any) => value,
     },
     logger: { info: () => {}, warn: () => {} },
@@ -45,20 +45,27 @@ async function flushed(): Promise<void> {
 }
 
 describe('DSH event integration', () => {
-  it('writes a validated initial header, records exact profile identity, and retries on its own fallback chain', async () => {
+  it('writes a validated initial source, records task identity, and retries across the source chain', async () => {
     const harness = createHarness({
+      sources: [
+        { id: 'opencode-go', provider: 'opencode-go', tier: 'subscription', priority: 1 },
+        { id: 'token-share', provider: 'token-share', tier: 'unlimited', priority: 2 },
+        { id: 'starchasing', provider: 'starchasing', tier: 'paid', priority: 3, autoEligible: false },
+      ],
       profiles: [
         {
-          id: 'hard-coding', keywords: ['deadlock'], candidates: [
-            { provider: 'opencode-go', model: 'mimo-v2.5', sourceTier: 'subscription' },
-            { provider: 'token-share', model: 'gpt-5.6-terra', sourceTier: 'unlimited' },
-          ],
+          id: 'hard-coding', keywords: ['deadlock'], modelBySource: {
+            'opencode-go': 'mimo-v2.5',
+            'token-share': 'gpt-5.6-terra',
+            'starchasing': 'gpt-5.6-terra',
+          },
         },
         {
-          id: 'coding', keywords: ['bug'], candidates: [
-            { provider: 'opencode-go', model: 'mimo-v2.5', sourceTier: 'subscription' },
-            { provider: 'token-share', model: 'gpt-5.6-luna', sourceTier: 'unlimited' },
-          ],
+          id: 'coding', keywords: ['bug'], modelBySource: {
+            'opencode-go': 'mimo-v2.5',
+            'token-share': 'gpt-5.6-luna',
+            'starchasing': 'gpt-5.6-terra',
+          },
         },
       ],
     })
@@ -75,6 +82,7 @@ describe('DSH event integration', () => {
       agent: harness.agent, turn: 'turn-1', failure: { code: 'QUOTA' },
     }, () => ({ kind: 'pass' }))
     expect(retry).toEqual({ kind: 'retry' })
+    // falls forward to the next source in chain: unlimited → gpt-5.6-terra (hard-coding)
     expect(harness.requestConfig).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-terra' })
 
     const request = await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 'turn-1' }, async () => ({ provider: 'wrong', model: 'wrong' }))
@@ -84,12 +92,19 @@ describe('DSH event integration', () => {
   })
 
   it('leaves the first transient failure to DSH retry and switches only at the threshold', async () => {
-    const harness = createHarness({ transientFailureThreshold: 2, cooldownMs: 60_000, profiles: [{
-      id: 'coding', keywords: ['bug'], candidates: [
-        { provider: 'opencode-go', model: 'mimo-v2.5', sourceTier: 'subscription' },
-        { provider: 'token-share', model: 'gpt-5.6-luna', sourceTier: 'unlimited' },
+    const harness = createHarness({
+      transientFailureThreshold: 2, cooldownMs: 60_000,
+      sources: [
+        { id: 'opencode-go', provider: 'opencode-go', tier: 'subscription', priority: 1 },
+        { id: 'token-share', provider: 'token-share', tier: 'unlimited', priority: 2 },
       ],
-    }] })
+      profiles: [{
+        id: 'coding', keywords: ['bug'], modelBySource: {
+          'opencode-go': 'mimo-v2.5',
+          'token-share': 'gpt-5.6-luna',
+        },
+      }],
+    })
     const dispose = apply(harness.ctx, {})
     await flushed()
     harness.handlers.get('agent/inbox/inserted')!({ agent: harness.agent, message: { source: { kind: 'user' }, content: [{ type: 'text', text: 'fix this bug' }] } })
@@ -101,11 +116,15 @@ describe('DSH event integration', () => {
 
   it('attributes assistant usage to the currently selected source tier via session/event', async () => {
     const harness = createHarness({
+      sources: [
+        { id: 'opencode-go', provider: 'opencode-go', tier: 'subscription', priority: 1 },
+        { id: 'token-share', provider: 'token-share', tier: 'unlimited', priority: 2 },
+      ],
       profiles: [{
-        id: 'coding', keywords: ['bug'], candidates: [
-          { provider: 'opencode-go', model: 'mimo-v2.5', sourceTier: 'subscription' },
-          { provider: 'token-share', model: 'gpt-5.6-luna', sourceTier: 'unlimited' },
-        ],
+        id: 'coding', keywords: ['bug'], modelBySource: {
+          'opencode-go': 'mimo-v2.5',
+          'token-share': 'gpt-5.6-luna',
+        },
       }],
     })
     const dispose = apply(harness.ctx, {})

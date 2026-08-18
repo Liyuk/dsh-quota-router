@@ -39,7 +39,12 @@ DSH 用户可能同时拥有免费、订阅、按额度、不限量、低价按�
 
 `starchasing/*` 与 `openai-codex/*` 在 v0.1 可以注册为 `manual` / `emergency` 来源供观测与手动路由，但不进入自动链路。
 
-## 3. 配置模型
+## 3. 配置模型（v0.2：来源中心）
+
+采用**两个正交维度**（贴合「属源拼多多」心智）：
+
+- **维度一 `sources`：全局来源优先级链**（省钱主轴，一次配置）。每个 source 声明 DSH provider、cost tier、priority。
+- **维度二 `profiles`：任务 → 各源上的模型**（质量主轴）。每个任务只需说「到这个源时用哪个模型」。
 
 ```yaml
 quota-router:
@@ -47,38 +52,49 @@ quota-router:
   matchCase: false
   transientFailureThreshold: 2
   cooldownMs: 60000
+  sources:
+    - id: opencode
+      provider: opencode
+      tier: free
+      priority: 1
+    - id: opencode-go
+      provider: opencode-go
+      tier: subscription
+      priority: 2
+    - id: token-share
+      provider: token-share
+      tier: unlimited
+      priority: 3
+    - id: starchasing
+      provider: starchasing
+      tier: paid
+      priority: 4
+      autoEligible: false          # 余额付费，绝不自动，只手动
   profiles:
     - id: coding
       enabled: true
       keywords: [写代码, 实现, 修复, 测试, bug, code, implement, fix, test]
-      candidates:
-        - provider: opencode-go
-          model: mimo-v2.5
-          sourceTier: subscription
-        - provider: token-share
-          model: gpt-5.6-luna
-          sourceTier: unlimited
+      modelBySource:
+        opencode-go: { model: mimo-v2.5 }
+        token-share: { model: gpt-5.6-luna }
+        starchasing: { model: gpt-5.6-terra }
     - id: hard-coding
       enabled: true
       keywords: [性能优化, 并发, 死锁, 编译器, 跨模块重构, performance, concurrency, deadlock]
-      candidates:
-        - provider: opencode-go
-          model: mimo-v2.5
-          sourceTier: subscription
-        - provider: token-share
-          model: gpt-5.6-terra
-          sourceTier: unlimited
-  sources:
-    - id: starchasing-paid
-      tier: paid
-      autoEligible: false
+      modelBySource:
+        opencode-go: { model: mimo-v2.5 }
+        token-share: { model: gpt-5.6-terra }
+        starchasing: { model: gpt-5.6-terra }
 ```
+
+每个 profile 的 `modelBySource` 在解析时按 `sources.priority` 展开成有序候选列表：
+`source(provider) + model` 一起组成候选。路由时按该列表从最低 priority 起尝试，失败则推进到下一源。
 
 ### Source tiers
 
 `free | subscription | unlimited | quota | payg | paid | manual | emergency`
 
-source tier 只用于日志、面板与策略说明；候选顺序是实际优先级，插件不擅自根据 tier 重排。
+tier 只用于日志/面板/策略说明；实际优先级由 `sources.priority` 决定，插件不擅自按 tier 重排。`manual`/`emergency`/`autoEligible:false`（如 paid）永不自动选中。
 
 ## 4. 路由与状态机
 
