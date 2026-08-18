@@ -1,0 +1,3 @@
+- insert:
+    - id: quota-router
+      name: '@liyuk/dsh-quota-router'
