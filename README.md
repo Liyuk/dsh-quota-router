@@ -1,6 +1,12 @@
 # dsh-quota-router
 
+[![npm](https://img.shields.io/npm/v/%40liyuk%2Fdsh-quota-router)](https://www.npmjs.com/package/@liyuk/dsh-quota-router)
+
 A policy-only multi-source model router for DeepSeek Harness.
+
+```bash
+npm install @liyuk/dsh-quota-router
+```
 
 📖 **[项目详解（架构图 / 原理 / 效果 / 收益）→ docs/PROJECT.md](./docs/PROJECT.md)**
 
@@ -48,4 +54,4 @@ pnpm run check
 pnpm run build
 ```
 
-This is currently a source project, not a published package.
+Published on npm as [`@liyuk/dsh-quota-router`](https://www.npmjs.com/package/@liyuk/dsh-quota-router); source lives at [Liyuk/dsh-quota-router](https://github.com/Liyuk/dsh-quota-router).

@@ -2,7 +2,7 @@
 
 > `@liyuk/dsh-quota-router` 是 DeepSeek Harness（DSH）的一个**纯策略插件**：它不注册 provider、不保存凭据、不猜模型能力，只在 DSH 已经知道的路由里做一件事——**为每个任务选出一条有序、可解释、可审计的候选链，并在失败时沿链有界前进**。
 >
-> 仓库：<https://github.com/Liyuk/dsh-quota-router> · 许可证 MIT
+> npm：<https://www.npmjs.com/package/@liyuk/dsh-quota-router> · 仓库：<https://github.com/Liyuk/dsh-quota-router> · 许可证 MIT
 
 ## 一、要解决的问题
 
@@ -148,6 +148,8 @@ saving = baseline_resource_for_accepted_subtasks
 ```bash
 npm install @liyuk/dsh-quota-router
 ```
+
+（npm 上已发布 `v0.1.3`，包内含 `lib` 产物、`src` 源码、全部文档与示例配置。）
 
 在 DSH 配置的 `quota-router` 命名空间下放入策略（完整示例见 [examples/quota-router.example.yaml](../examples/quota-router.example.yaml)），或直接打开 Settings → Quota Router 可视化编辑。运行期用 `quota_router_status` 工具查看决策、cooldown 与用量。
 
