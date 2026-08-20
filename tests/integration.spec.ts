@@ -3,27 +3,37 @@ import { apply } from '../src/index.ts'
 
 type Handler = (...args: any[]) => any
 
-function createHarness(config: object) {
+type HarnessOptions = {
+  resolveModelInfo?: (provider: string, model: string) => Promise<unknown>
+}
+
+function createHarness(config: any, options: HarnessOptions = {}) {
   const handlers = new Map<string, Handler>()
+  const watchers = new Set<(next: any, previous: any) => void | Promise<void>>()
   let tool: any
   let registeredNs: any
+  let currentConfig = config
   const ctx: any = {
     settings: {
-      register: (n: any, _schema: any, options: any) => {
-        registeredNs = n
-        // The harness's `config` argument stands in for the persisted user
-        // settings section; ignore opts.base (DSH merges defaults internally).
-        ctx._user = config
-        return { watch: (listener: () => void) => { void listener; return () => {} } }
+      register: (namespace: any) => {
+        registeredNs = namespace
+        return {
+          get: () => currentConfig,
+          watch: (listener: (next: any, previous: any) => void | Promise<void>) => {
+            watchers.add(listener)
+            return () => watchers.delete(listener)
+          },
+        }
       },
-      describe: () => [{ ns: registeredNs, user: ctx._user }],
+      describe: () => [{ ns: registeredNs, value: currentConfig, user: currentConfig }],
     },
     llm: {
       listProviders: () => [{ id: 'opencode' }, { id: 'opencode-go' }, { id: 'token-share' }, { id: 'starchasing' }],
-      resolveModelInfo: async (p: string, m: string) => { if (!p || !m) throw new Error('missing'); return {} },
+      resolveModelInfo: async (provider: string, model: string) => options.resolveModelInfo?.(provider, model) ?? {},
       resolveCallConfig: async (value: any) => value,
     },
     logger: { info: () => {}, warn: () => {} },
+    inject: () => {},
     on: (event: string, handler: Handler) => { handlers.set(event, handler); return () => handlers.delete(event) },
     tools: { register: (value: any) => { tool = value; return () => { tool = undefined } } },
   }
@@ -37,104 +47,242 @@ function createHarness(config: object) {
       append: (_type: string, payload: any) => { requestConfig = payload.header.config },
     },
   }
-  return { ctx, handlers, agent, get requestConfig() { return requestConfig }, get tool() { return tool } }
+  return {
+    ctx,
+    handlers,
+    agent,
+    get requestConfig() { return requestConfig },
+    get tool() { return tool },
+    async setConfig(next: any): Promise<void> {
+      const previous = currentConfig
+      currentConfig = next
+      for (const listener of watchers) await listener(next, previous)
+    },
+  }
 }
 
 async function flushed(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 20))
 }
 
+async function startTurn(harness: ReturnType<typeof createHarness>, turn: number, text: string): Promise<void> {
+  const messages = [{ source: { kind: 'user' }, content: [{ type: 'text', text }] }]
+  await harness.handlers.get('agent/pre-step')!({
+    agent: harness.agent,
+    turn,
+    messages,
+  }, async () => ({ kind: 'enter', messages }))
+}
+
+const sourceChain = {
+  sources: [
+    { id: 'opencode-go', provider: 'opencode-go', tier: 'subscription', priority: 1 },
+    { id: 'token-share', provider: 'token-share', tier: 'unlimited', priority: 2 },
+    { id: 'starchasing', provider: 'starchasing', tier: 'paid', priority: 3, autoEligible: false },
+  ],
+}
+
 describe('DSH event integration', () => {
-  it('writes a validated initial source, records task identity, and retries across the source chain', async () => {
+  it('writes a validated initial source, retains profile identity, and retries on its exact chain', async () => {
     const harness = createHarness({
-      sources: [
-        { id: 'opencode-go', provider: 'opencode-go', tier: 'subscription', priority: 1 },
-        { id: 'token-share', provider: 'token-share', tier: 'unlimited', priority: 2 },
-        { id: 'starchasing', provider: 'starchasing', tier: 'paid', priority: 3, autoEligible: false },
-      ],
+      ...sourceChain,
       profiles: [
-        {
-          id: 'hard-coding', keywords: ['deadlock'], modelBySource: {
-            'opencode-go': 'mimo-v2.5',
-            'token-share': 'gpt-5.6-terra',
-            'starchasing': 'gpt-5.6-terra',
-          },
-        },
-        {
-          id: 'coding', keywords: ['bug'], modelBySource: {
-            'opencode-go': 'mimo-v2.5',
-            'token-share': 'gpt-5.6-luna',
-            'starchasing': 'gpt-5.6-terra',
-          },
-        },
+        { id: 'hard-coding', keywords: ['deadlock'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-terra', starchasing: 'gpt-5.6-terra' } },
+        { id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna', starchasing: 'gpt-5.6-terra' } },
       ],
     })
     const dispose = apply(harness.ctx, {})
     await flushed()
 
-    harness.handlers.get('agent/inbox/inserted')!({
-      agent: harness.agent,
-      message: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please diagnose this deadlock' }] },
-    })
+    await startTurn(harness, 1, 'Please diagnose this deadlock')
     expect(harness.requestConfig).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
+    expect(await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'wrong', model: 'wrong' }))).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
 
     const retry = await harness.handlers.get('agent/request-error')!({
-      agent: harness.agent, turn: 'turn-1', failure: { code: 'QUOTA' },
+      agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { code: 'QUOTA' },
     }, () => ({ kind: 'pass' }))
     expect(retry).toEqual({ kind: 'retry' })
-    // falls forward to the next source in chain: unlimited → gpt-5.6-terra (hard-coding)
     expect(harness.requestConfig).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-terra' })
-
-    const request = await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 'turn-1' }, async () => ({ provider: 'wrong', model: 'wrong' }))
-    expect(request).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-terra' })
+    expect(await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'wrong', model: 'wrong' }))).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-terra' })
     expect(harness.tool.name).toBe('quota_router_status')
+    expect(harness.tool.output.schema).toEqual({ type: 'object' })
+    expect(harness.tool.output.render({}, { ok: true })).toEqual([{ type: 'text', text: '{"ok":true}' }])
     dispose()
   })
 
-  it('leaves the first transient failure to DSH retry and switches only at the threshold', async () => {
+  it('routes interleaved coding and hard-coding turns to distinct fallbacks after their shared primary fails', async () => {
     const harness = createHarness({
-      transientFailureThreshold: 2, cooldownMs: 60_000,
-      sources: [
-        { id: 'opencode-go', provider: 'opencode-go', tier: 'subscription', priority: 1 },
-        { id: 'token-share', provider: 'token-share', tier: 'unlimited', priority: 2 },
+      ...sourceChain,
+      profiles: [
+        { id: 'hard-coding', keywords: ['deadlock'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-terra' } },
+        { id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } },
       ],
-      profiles: [{
-        id: 'coding', keywords: ['bug'], modelBySource: {
-          'opencode-go': 'mimo-v2.5',
-          'token-share': 'gpt-5.6-luna',
-        },
-      }],
     })
     const dispose = apply(harness.ctx, {})
     await flushed()
-    harness.handlers.get('agent/inbox/inserted')!({ agent: harness.agent, message: { source: { kind: 'user' }, content: [{ type: 'text', text: 'fix this bug' }] } })
-    expect(await harness.handlers.get('agent/request-error')!({ agent: harness.agent, turn: 't', failure: { code: 'TIMEOUT' } }, () => ({ kind: 'pass' }))).toEqual({ kind: 'pass' })
-    expect(await harness.handlers.get('agent/request-error')!({ agent: harness.agent, turn: 't', failure: { code: 'TIMEOUT' } }, () => ({ kind: 'pass' }))).toEqual({ kind: 'retry' })
+    await startTurn(harness, 1, 'fix this bug')
+    await startTurn(harness, 2, 'diagnose the deadlock')
+    const request = harness.handlers.get('agent/request')!
+    expect(await request({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
+    expect(await request({ agent: harness.agent, turn: 2 }, async () => ({ provider: 'default', model: 'default' }))).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
+
+    const failure = harness.handlers.get('agent/request-error')!
+    expect(await failure({ agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { code: 'QUOTA' } }, () => undefined)).toEqual({ kind: 'retry' })
+    expect(await failure({ agent: harness.agent, turn: 2, provider: 'opencode-go', failure: { code: 'QUOTA' } }, () => undefined)).toEqual({ kind: 'retry' })
+    expect(await request({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-luna' })
+    expect(await request({ agent: harness.agent, turn: 2 }, async () => ({ provider: 'default', model: 'default' }))).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-terra' })
+    dispose()
+  })
+
+  it('installs DSH model selection in a matching subagent before its first request', async () => {
+    const harness = createHarness({
+      ...sourceChain,
+      profiles: [{ id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } }],
+    })
+    const subagentHandlers = new Map<string, Handler>()
+    harness.agent.session.header.origin = 'subagent'
+    harness.agent.ctx = {
+      on: (event: string, handler: Handler) => { subagentHandlers.set(event, handler); return () => subagentHandlers.delete(event) },
+    }
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+    await startTurn(harness, 1, 'fix this bug')
+    expect(subagentHandlers.has('system-prompt/assemble')).toBe(true)
+    expect(subagentHandlers.has('agent/request')).toBe(true)
+    dispose()
+  })
+
+  it('waits for asynchronous native validation instead of dropping the first matching request', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const harness = createHarness({
+      ...sourceChain,
+      profiles: [{ id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } }],
+    }, { resolveModelInfo: async () => { await gate; return {} } })
+    const dispose = apply(harness.ctx, {})
+    const started = startTurn(harness, 1, 'fix this bug')
+    expect(harness.requestConfig).toBeUndefined()
+    release()
+    await started
+
+    const request = harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))
+    expect(await request).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
+    expect(harness.requestConfig).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
+    dispose()
+  })
+
+  it('does not delay unmatched turns while native route validation is pending', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const harness = createHarness({
+      ...sourceChain,
+      profiles: [{ id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } }],
+    }, { resolveModelInfo: async () => { await gate; return {} } })
+    const dispose = apply(harness.ctx, {})
+    await startTurn(harness, 1, 'write a poem')
+    expect(await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))).toEqual({ provider: 'default', model: 'default' })
+    release()
+    await flushed()
+    dispose()
+  })
+
+  it('keeps fallback decisions scoped to the failing turn', async () => {
+    const harness = createHarness({
+      ...sourceChain,
+      profiles: [
+        { id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } },
+        { id: 'planning', keywords: ['plan'], modelBySource: { 'opencode-go': 'deepseek-v4-flash', 'token-share': 'gpt-5.6-terra' } },
+      ],
+    })
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+    await startTurn(harness, 1, 'fix a bug')
+    await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))
+    await startTurn(harness, 2, 'plan this change')
+    await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 2 }, async () => ({ provider: 'default', model: 'default' }))
+
+    expect(await harness.handlers.get('agent/request-error')!({ agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { code: 'QUOTA' } }, () => undefined)).toEqual({ kind: 'retry' })
+    expect(await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-luna' })
+    expect(await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 2 }, async () => ({ provider: 'default', model: 'default' }))).toMatchObject({ provider: 'opencode-go', model: 'deepseek-v4-flash' })
+    dispose()
+  })
+
+  it('skips an unavailable candidate slot and selects the next independently validated route', async () => {
+    let validations = 0
+    const harness = createHarness({
+      sources: [
+        { id: 'first', provider: 'opencode-go', tier: 'subscription', priority: 1 },
+        { id: 'second', provider: 'opencode-go', tier: 'unlimited', priority: 2 },
+      ],
+      profiles: [{ id: 'coding', keywords: ['bug'], modelBySource: { first: 'mimo-v2.5', second: 'mimo-v2.5-alt' } }],
+    }, {
+      resolveModelInfo: async () => {
+        validations += 1
+        if (validations === 1) throw new Error('first slot unavailable')
+        return {}
+      },
+    })
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+    await startTurn(harness, 1, 'fix this bug')
+    const status = await harness.tool.execute({})
+    expect(status.ledger.entries.at(-1)).toMatchObject({ candidateIndex: 1, sourceTier: 'unlimited' })
+    dispose()
+  })
+
+  it('defers transient fallback until threshold, records cooldowns, and treats HTTP 429 as transient', async () => {
+    const harness = createHarness({
+      ...sourceChain,
+      transientFailureThreshold: 2,
+      cooldownMs: 60_000,
+      profiles: [{ id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } }],
+    })
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+    await startTurn(harness, 1, 'fix this bug')
+    await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))
+    expect(await harness.handlers.get('agent/request-error')!({ agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { status: 429 } }, () => ({ kind: 'pass' }))).toEqual({ kind: 'pass' })
+    expect(await harness.handlers.get('agent/request-error')!({ agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { status: 429 } }, () => ({ kind: 'pass' }))).toEqual({ kind: 'retry' })
+    expect(harness.requestConfig).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-luna' })
+    const status = await harness.tool.execute({})
+    expect(status.cooldowns).toHaveLength(1)
+    expect(status.ledger.cooldowns.at(-1)).toMatchObject({ state: 'opened' })
+    dispose()
+  })
+
+  it('accumulates transient failures by route across turns before opening cooldown', async () => {
+    const harness = createHarness({
+      ...sourceChain,
+      transientFailureThreshold: 2,
+      cooldownMs: 60_000,
+      profiles: [{ id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } }],
+    })
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+    await startTurn(harness, 1, 'fix this bug')
+    expect(await harness.handlers.get('agent/request-error')!({ agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { code: 'TIMEOUT' } }, () => ({ kind: 'pass' }))).toEqual({ kind: 'pass' })
+    await startTurn(harness, 2, 'fix this bug')
+    expect(await harness.handlers.get('agent/request-error')!({ agent: harness.agent, turn: 2, provider: 'opencode-go', failure: { code: 'TIMEOUT' } }, () => ({ kind: 'pass' }))).toEqual({ kind: 'retry' })
     expect(harness.requestConfig).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-luna' })
     dispose()
   })
 
-  it('attributes assistant usage to the currently selected source tier via session/event', async () => {
-    const harness = createHarness({
-      sources: [
-        { id: 'opencode-go', provider: 'opencode-go', tier: 'subscription', priority: 1 },
-        { id: 'token-share', provider: 'token-share', tier: 'unlimited', priority: 2 },
-      ],
-      profiles: [{
-        id: 'coding', keywords: ['bug'], modelBySource: {
-          'opencode-go': 'mimo-v2.5',
-          'token-share': 'gpt-5.6-luna',
-        },
-      }],
-    })
+  it('attributes usage to the exact turn route and preserves history when live settings change', async () => {
+    const initial = {
+      ...sourceChain,
+      ledgerLimit: 2,
+      profiles: [{ id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': { model: 'mimo-v2.5', reasoningEffort: 'high' }, 'token-share': 'gpt-5.6-luna' } }],
+    }
+    const harness = createHarness(initial)
     const dispose = apply(harness.ctx, {})
     await flushed()
-    harness.handlers.get('agent/inbox/inserted')!({ agent: harness.agent, message: { source: { kind: 'user' }, content: [{ type: 'text', text: 'fix this bug' }] } })
-    expect(harness.requestConfig).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
-    harness.handlers.get('session/event')!({ id: 'session-1' }, { type: 'assistant/message', data: { usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 1 } } })
+    await startTurn(harness, 1, 'fix this bug')
+    expect(await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5', reasoningEffort: 'high' })
+    harness.handlers.get('session/event')!({ id: 'session-1' }, { type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 1 } } })
+    await harness.setConfig({ ...initial, ledgerLimit: 1 })
     const status = await harness.tool.execute({})
+    expect(status.ledger.entries).toHaveLength(1)
     expect(status.ledger.byTier.subscription).toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 1, cacheWriteTokens: 0, reasoningTokens: 0 })
-    expect(status.cooldowns).toEqual([])
     dispose()
   })
 })

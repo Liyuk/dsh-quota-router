@@ -1,10 +1,17 @@
-import type { LedgerEntry, RouteDecision, UsageTotals } from './types.ts'
+import type { CooldownEntry, LedgerEntry, RouteDecision, UsageTotals } from './types.ts'
 
 export class Ledger {
   private readonly entries: LedgerEntry[] = []
+  private readonly cooldowns: CooldownEntry[] = []
   private readonly byTier = new Map<string, UsageTotals>()
 
-  constructor(private readonly limit: number) {}
+  constructor(private limit: number) {}
+
+  resize(limit: number): void {
+    this.limit = limit
+    this.trim(this.entries)
+    this.trim(this.cooldowns)
+  }
 
   append(agentId: string, decision: RouteDecision, candidateCount: number, reason: LedgerEntry['reason'], failureCode?: string): LedgerEntry {
     const entry: LedgerEntry = {
@@ -13,8 +20,15 @@ export class Ledger {
       ...(failureCode === undefined ? {} : { failureCode }),
     }
     this.entries.push(entry)
-    if (this.entries.length > this.limit) this.entries.splice(0, this.entries.length - this.limit)
+    this.trim(this.entries)
     return entry
+  }
+
+  recordCooldown(entry: Omit<CooldownEntry, 'at'>): CooldownEntry {
+    const recorded = { at: Date.now(), ...entry }
+    this.cooldowns.push(recorded)
+    this.trim(this.cooldowns)
+    return recorded
   }
 
   recordUsage(tier: string, usage: Partial<UsageTotals>): void {
@@ -28,7 +42,15 @@ export class Ledger {
     })
   }
 
-  snapshot(): { entries: LedgerEntry[]; byTier: Record<string, UsageTotals> } {
-    return { entries: this.entries.map((entry) => ({ ...entry, selection: { ...entry.selection } })), byTier: Object.fromEntries(this.byTier) }
+  snapshot(): { entries: LedgerEntry[]; cooldowns: CooldownEntry[]; byTier: Record<string, UsageTotals> } {
+    return {
+      entries: this.entries.map((entry) => ({ ...entry, selection: { ...entry.selection } })),
+      cooldowns: this.cooldowns.map((entry) => ({ ...entry })),
+      byTier: Object.fromEntries([...this.byTier].map(([tier, totals]) => [tier, { ...totals }])),
+    }
+  }
+
+  private trim(entries: unknown[]): void {
+    if (entries.length > this.limit) entries.splice(0, entries.length - this.limit)
   }
 }

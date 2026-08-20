@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 560" font-family="ui-sans-serif, system-ui, sans-serif">
+  <rect width="880" height="560" fill="#f8fafc"/>
+  <text x="440" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="#0f172a">一次失败回合的路由决策流程</text>
+
+  <!-- start -->
+  <rect x="330" y="52" width="220" height="44" rx="22" fill="#eef2ff" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="440" y="79" text-anchor="middle" font-size="13" fill="#3730a3">请求失败（agent/request-error）</text>
+
+  <line x1="440" y1="96" x2="440" y2="122" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <!-- classify -->
+  <path d="M440 124 L570 168 L440 212 L310 168 Z" fill="#fff7ed" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="440" y="163" text-anchor="middle" font-size="12.5" font-weight="700" fill="#9a3412">分类失败类型</text>
+  <text x="440" y="182" text-anchor="middle" font-size="11" fill="#9a3412">classifyFailure(code/status)</text>
+
+  <!-- stable path -->
+  <line x1="310" y1="168" x2="180" y2="168" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="245" y="158" text-anchor="middle" font-size="11.5" font-weight="700" fill="#b91c1c">稳定失败</text>
+  <text x="245" y="184" text-anchor="middle" font-size="10.5" fill="#64748b">QUOTA / 401 / 403 / 余额</text>
+  <rect x="60" y="216" width="240" height="58" rx="9" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
+  <text x="180" y="240" text-anchor="middle" font-size="12" font-weight="700" fill="#b91c1c">立即前进到下一健康候选</text>
+  <text x="180" y="260" text-anchor="middle" font-size="11" fill="#7f1d1d">不浪费重试；配额不会自己恢复</text>
+  <line x1="180" y1="168" x2="180" y2="214" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <!-- transient path -->
+  <line x1="570" y1="168" x2="700" y2="168" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="635" y="158" text-anchor="middle" font-size="11.5" font-weight="700" fill="#a16207">瞬态失败</text>
+  <text x="635" y="184" text-anchor="middle" font-size="10.5" fill="#64748b">429 / 5xx / 超时 / 传输</text>
+  <path d="M700 216 L810 254 L700 292 L590 254 Z" fill="#fefce8" stroke="#facc15" stroke-width="1.5"/>
+  <text x="700" y="249" text-anchor="middle" font-size="12" font-weight="700" fill="#854d0e">达到阈值？</text>
+  <text x="700" y="268" text-anchor="middle" font-size="10.5" fill="#854d0e">transientFailureThreshold=2</text>
+  <line x1="700" y1="168" x2="700" y2="214" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <rect x="590" y="320" width="220" height="50" rx="9" fill="#f0fdf4" stroke="#86efac" stroke-width="1.5"/>
+  <text x="700" y="342" text-anchor="middle" font-size="12" font-weight="700" fill="#15803d">未达阈值：交还 DSH 正常重试</text>
+  <text x="700" y="360" text-anchor="middle" font-size="11" fill="#166534">同模型、同来源，不换路</text>
+  <line x1="700" y1="292" x2="700" y2="318" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="712" y="308" font-size="11" fill="#166534">否</text>
+
+  <rect x="330" y="320" width="220" height="58" rx="9" fill="#fff7ed" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="440" y="342" text-anchor="middle" font-size="12" font-weight="700" fill="#9a3412">route 进入 cooldown（60s）</text>
+  <text x="440" y="362" text-anchor="middle" font-size="11" fill="#9a3412">再前进到下一健康候选</text>
+  <line x1="590" y1="254" x2="440" y2="318" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="500" y="280" font-size="11" fill="#9a3412">是</text>
+
+  <!-- merge: forward-only -->
+  <rect x="180" y="416" width="520" height="60" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="440" y="441" text-anchor="middle" font-size="13" font-weight="700" fill="#1d4ed8">forward-only：只沿本 profile 的候选链前进，跳过 cooldown / paid 未授权 / manual</text>
+  <text x="440" y="462" text-anchor="middle" font-size="11.5" fill="#1e40af">选中新路由 → 写 request/header → 返回 { kind: 'retry' } 同轮重建请求</text>
+  <line x1="180" y1="274" x2="180" y2="446" stroke="#64748b" stroke-width="1.5"/>
+  <line x1="180" y1="446" x2="178" y2="446" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+  <line x1="440" y1="378" x2="440" y2="414" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <!-- exhausted -->
+  <rect x="250" y="500" width="380" height="42" rx="9" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="440" y="526" text-anchor="middle" font-size="12" fill="#334155">候选耗尽：保留 DSH 原始错误，绝不静默越权到未授权来源</text>
+  <line x1="440" y1="476" x2="440" y2="498" stroke="#64748b" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <defs>
+    <marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+      <path d="M0,0 L9,4.5 L0,9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+</svg>

@@ -6,6 +6,11 @@ export interface RouteTarget {
   reasoningEffort?: string
 }
 
+export interface ModelRouteConfig {
+  model: string
+  reasoningEffort?: string
+}
+
 /** One cost source on the global priority source-chain. */
 export interface SourceConfig {
   id: string
@@ -18,7 +23,7 @@ export interface SourceConfig {
   priority: number
   /** false turns off this source (never auto-selected, kept for manual/status). */
   enabled?: boolean
-  /** false (manual/paid) prevents automatic selection while keeping it in status. */
+  /** Enables automatic routing for non-paid sources by default; paid sources additionally require allowPaidFallback. */
   autoEligible?: boolean
 }
 
@@ -28,8 +33,8 @@ export interface ProfileConfig {
   enabled?: boolean
   keywords: string[]
   /** source id → the model/route to use on that source for this task. */
-  modelBySource: Record<string, string | RouteTarget>
-  /** Optional per-profile default; falls back to profile key when omitted. */
+  modelBySource: Record<string, string | ModelRouteConfig>
+  /** Optional default applied to string mappings and mappings without an override. */
   reasoningEffort?: string
 }
 
@@ -39,6 +44,8 @@ export interface QuotaRouterConfig {
   transientFailureThreshold?: number
   cooldownMs?: number
   ledgerLimit?: number
+  /** Explicitly permit automatic selection of sources marked paid. Defaults to false. */
+  allowPaidFallback?: boolean
   sources?: SourceConfig[]
   profiles?: ProfileConfig[]
 }
@@ -64,7 +71,8 @@ export interface ResolvedProfile {
   id: string
   enabled: boolean
   keywords: string[]
-  /** For each available source, the resolved candidate to use (in source-priority order). */
+  reasoningEffort?: string
+  /** For each declared source, the resolved candidate in source-priority order. */
   candidates: ResolvedCandidate[]
 }
 
@@ -74,6 +82,7 @@ export interface ResolvedQuotaRouterConfig {
   transientFailureThreshold: number
   cooldownMs: number
   ledgerLimit: number
+  allowPaidFallback: boolean
   sources: ResolvedSource[]
   profiles: ResolvedProfile[]
 }
@@ -85,7 +94,7 @@ export interface RouteDecision {
   selection: RouteTarget
   sourceTier: SourceTier
   /** DSH turn identity when available. */
-  turn?: string
+  turn?: string | number
 }
 
 export interface FailureInfo {
@@ -106,6 +115,17 @@ export interface LedgerEntry {
   selection: RouteTarget
   sourceTier: SourceTier
   reason: DecisionReason
+  failureCode?: string
+}
+
+export interface CooldownEntry {
+  at: number
+  route: string
+  until: number
+  state: 'opened' | 'ended'
+  agentId?: string
+  profileId?: string
+  candidateIndex?: number
   failureCode?: string
 }
 

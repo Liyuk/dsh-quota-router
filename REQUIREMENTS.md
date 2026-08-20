@@ -9,8 +9,8 @@ DSH 用户可能同时拥有免费、订阅、按额度、不限量、低价按�
 ### v0.1 目标
 
 1. 按用户消息关键词确定性地选择 task profile（规则按顺序，首次命中优先）。
-2. 每个 profile 声明 `candidates[]`，自然表达免费→订阅→不限量等候选链。
-3. 用每 Agent 保存的 **决策身份**（profile id、候选下标、route）驱动 fallback，避免「同一个主模型对应不同 fallback」的碰撞。
+2. 每个 profile 通过 `modelBySource` 声明候选链，解析后自然表达免费→订阅→不限量等候选链。
+3. 用每 Agent/turn 保存的 **决策身份**（profile id、候选下标、route）驱动 fallback，避免「同一个主模型对应不同 fallback」的碰撞。
 4. 稳定错误（配额、余额、鉴权）立即推进到下一候选，并向 DSH 请求同一轮 retry。
 5. 瞬态错误（限流、超时、服务端、传输）在达到阈值后为 route 建立 cooldown，再推进到下一健康候选。
 6. 子代理的命中路由应在第一个请求生效。
@@ -24,6 +24,7 @@ DSH 用户可能同时拥有免费、订阅、按额度、不限量、低价按�
 - 不主动抓取第三方余额；订阅/不限量/免费等是用户声明的 source tier。未来再做可选 usage adapter。
 - 不在 v0.1 自动使用 `manual` 或 `emergency` 候选。
 - 不伪造 assistant 消息或步骤事件。
+- 不触发或改写 DSH compaction；上下文压缩由对应 DSH 插件独立配置和执行。
 - 不做媒体、图像、视频、音频路由。
 
 ## 2. 用户的首版资源策略
@@ -69,7 +70,7 @@ quota-router:
       provider: starchasing
       tier: paid
       priority: 4
-      autoEligible: false          # 余额付费，绝不自动，只手动
+      autoEligible: false         # 付费来源默认不自动烧钱；需要全局 allowPaidFallback: true 才会自动进入 fallback
   profiles:
     - id: coding
       enabled: true
@@ -94,7 +95,7 @@ quota-router:
 
 `free | subscription | unlimited | quota | payg | paid | manual | emergency`
 
-tier 只用于日志/面板/策略说明；实际优先级由 `sources.priority` 决定，插件不擅自按 tier 重排。`manual`/`emergency`/`autoEligible:false`（如 paid）永不自动选中。
+tier 只用于日志/面板/策略说明；实际优先级由 `sources.priority` 决定，插件不擅自按 tier 重排。`manual`/`emergency` 候选永远自动跳过；`paid` 候选还需要 `allowPaidFallback: true` 的显式总开关才会自动选中。
 
 ## 4. 路由与状态机
 
@@ -118,7 +119,7 @@ tier 只用于日志/面板/策略说明；实际优先级由 `sources.priority`
 
 ### 4.3 瞬态失败
 
-`RATE_LIMIT`、`TIMEOUT`、`SERVER`、`TRANSPORT`、`EMPTY_RESPONSE`、5xx 属于瞬态失败。
+`RATE_LIMIT`、`TIMEOUT`、`SERVER`、`TRANSPORT`、`EMPTY_RESPONSE`、HTTP 429、5xx 属于瞬态失败。
 
 在同一路由累计达到 `transientFailureThreshold`（默认 2）后，route 进入 `cooldownMs`（默认 60 秒）冷却；再切下一个候选并请求 retry。阈值前交给 DSH 原有 retry，不主动切换。
 
@@ -157,7 +158,7 @@ v0.1 先注册只读 `quota_router_status` 工具；Web UI 和可重放 projecti
 
 已对照 DSH rc.6 源码（`dsh-agent-loop/lib/index.js`、`dsh-agent/lib/types/dispatch.js`、`dsh-llm/lib/index.js`）核实：
 
-- `agent/inbox/inserted`：`agentEvents` dispatcher 通过 `fused = ({...payload, agent})` 注入 `agent`，处理器签名为 `{ agent, message }`。
+- `agent/pre-step`：waterfall，payload 带有本轮精确的 `{ turn, messages, agent }`；插件在此匹配 user message、等待原生目录校验并绑定 turn，避免队列/丢弃消息造成 route 与 turn 错配。
 - `agent/request-error`：waterfall，payload `{ turn, step, provider, failure, retryPolicy, signal, agent }`；`failure` 是 `LlmError.failure = { message, code, status? }`。返回 `{ kind: 'retry' }` 会让 driver `continue`，走 `agent/request` 重新构建请求——同一轮换路由此生效。
 - `agent/request`：waterfall，payload `{ turn, step, signal, agent }`；`next()` 返回 `seedConfig`（`{ provider, model, reasoningEffort?, maxTokens? }`），插件覆盖 provider/model/reasoningEffort 即为最终路由。
 - `assistant/message` 是 **session 事件流**：agent-loop 通过 `session.append("assistant/message", { turn, step, message, usage })` 写入，经 `session/event` 广播（监听签名为 `(session, event)`，见 `dsh-session-projection/lib/index.js` 的 `ctx.on("session/event", …)`）。**不是** `ctx.on('assistant/message')`、也不是 `agent/...` app 事件——usage 记账必须订阅 `session/event`，并按 `session.id` 关联到当前 source tier。
@@ -184,6 +185,12 @@ v0.1 先注册只读 `quota_router_status` 工具；Web UI 和可重放 projecti
 - [x] 明确无候选时保留原始失败。
 - [x] 明确不与 provider、凭据和适配器职责重叠。
 
-## 9. 自审后调整
+## 9. 后续技术方案
+
+已拆分 subtask 的模型能力路由、`taskClass/complexity/precision`、`allowedModels`、subtask 内模型锁定、有限 retry/fallback 和 route telemetry 的演进方案见 [`docs/task-aware-routing-plan.md`](./docs/task-aware-routing-plan.md)。
+
+该方案明确收缩 quota-router 的职责：Planner 负责任务规划与拆解，上层负责上下文回归、语义验收和 replan；quota-router 只负责模型策略选择和基础设施失败恢复。现有 source/provider 候选链继续按 v0.1 规则工作，本方案不重新设计多源选择，也不把 context compaction、跨 Harness 迁移或 dsh-agent-suite Receipt/Ledger 纳入本插件。
+
+## 10. 自审后调整
 
 初稿曾把“header 改写”描述成能保证 in-flight retry 换路；这不可靠，因为 DSH retry 的具体 waterfall 顺序与模型快照时机必须由集成测试确认。因此 v0.1 的 `agent/request-error` 实现将显式返回 retry，并在 `agent/request` 阶段按本 turn 的内存决策覆盖为下一候选；header 同时写入用于会话可见性与后续 turn。这样既支持同轮切换，也不依赖 header 对 in-flight retry 的时序假设。

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 500" font-family="ui-sans-serif, system-ui, sans-serif">
+  <rect width="860" height="500" fill="#f8fafc"/>
+  <text x="430" y="34" text-anchor="middle" font-size="19" font-weight="700" fill="#0f172a">Quota Router 在 DSH 中的位置</text>
+
+  <!-- User / Agent layer -->
+  <rect x="60" y="60" width="740" height="70" rx="10" fill="#eef2ff" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="430" y="88" text-anchor="middle" font-size="15" font-weight="700" fill="#3730a3">用户消息 / Agent 回合</text>
+  <text x="430" y="110" text-anchor="middle" font-size="12" fill="#4338ca">「帮我修复这个并发 deadlock」</text>
+
+  <line x1="430" y1="130" x2="430" y2="158" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Quota Router -->
+  <rect x="110" y="160" width="640" height="180" rx="12" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+  <text x="430" y="186" text-anchor="middle" font-size="15" font-weight="700" fill="#1d4ed8">dsh-quota-router（纯策略层）</text>
+
+  <rect x="130" y="200" width="180" height="120" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="220" y="222" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e40af">问题 1：先用哪个来源</text>
+  <text x="220" y="244" text-anchor="middle" font-size="11.5" fill="#334155">sources[].priority</text>
+  <text x="220" y="264" text-anchor="middle" font-size="11.5" fill="#334155">subscription → free → paid</text>
+  <text x="220" y="284" text-anchor="middle" font-size="11.5" fill="#334155">paid 需显式 opt-in</text>
+  <text x="220" y="304" text-anchor="middle" font-size="11.5" fill="#334155">manual/emergency 永不自动</text>
+
+  <rect x="340" y="200" width="180" height="120" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="430" y="222" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e40af">问题 2：该任务用哪个模型</text>
+  <text x="430" y="244" text-anchor="middle" font-size="11.5" fill="#334155">profiles[].modelBySource</text>
+  <text x="430" y="264" text-anchor="middle" font-size="11.5" fill="#334155">coding → luna</text>
+  <text x="430" y="284" text-anchor="middle" font-size="11.5" fill="#334155">hard-coding → terra</text>
+  <text x="430" y="304" text-anchor="middle" font-size="11.5" fill="#334155">first-match 关键词</text>
+
+  <rect x="550" y="200" width="180" height="120" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="640" y="222" text-anchor="middle" font-size="12.5" font-weight="700" fill="#15803d">保障机制</text>
+  <text x="640" y="244" text-anchor="middle" font-size="11.5" fill="#334155">DSH 原生模型校验</text>
+  <text x="640" y="264" text-anchor="middle" font-size="11.5" fill="#334155">per-turn 决策身份</text>
+  <text x="640" y="284" text-anchor="middle" font-size="11.5" fill="#334155">forward-only fallback</text>
+  <text x="640" y="304" text-anchor="middle" font-size="11.5" fill="#334155">cooldown + ledger</text>
+
+  <line x1="430" y1="340" x2="430" y2="368" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- DSH native layer -->
+  <rect x="60" y="370" width="740" height="100" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="430" y="396" text-anchor="middle" font-size="15" font-weight="700" fill="#334155">DSH 原生层（router 从不越权）</text>
+  <text x="430" y="420" text-anchor="middle" font-size="12" fill="#475569">provider 注册 · 凭据 · 模型目录 · adapter retry · 上下文压缩</text>
+  <text x="430" y="444" text-anchor="middle" font-size="12" fill="#475569">router 只写 request/header 中已通过校验的 provider/model/reasoningEffort</text>
+
+  <defs>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+      <path d="M0,0 L9,4.5 L0,9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+</svg>

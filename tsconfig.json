@@ -25,5 +25,5 @@
     "noEmitOnError": true
   },
   "include": ["src"],
-  "exclude": ["tests", "lib", "node_modules"]
+  "exclude": ["tests", "lib", "node_modules", "src/client"]
 }

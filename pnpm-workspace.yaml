@@ -1,0 +1,2 @@
+overrides:
+  '@liyuk/dsh-quota-router': 'link:'

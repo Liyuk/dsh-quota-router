@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 420" font-family="ui-sans-serif, system-ui, sans-serif">
+  <rect width="880" height="420" fill="#f8fafc"/>
+  <text x="440" y="32" text-anchor="middle" font-size="18" font-weight="700" fill="#0f172a">SubtaskModelLease 状态机（task-aware 路由层）</text>
+
+  <!-- active -->
+  <rect x="370" y="70" width="140" height="52" rx="26" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="440" y="101" text-anchor="middle" font-size="14" font-weight="700" fill="#1d4ed8">active</text>
+
+  <!-- retrying -->
+  <rect x="110" y="190" width="150" height="52" rx="26" fill="#fefce8" stroke="#facc15" stroke-width="2"/>
+  <text x="185" y="216" text-anchor="middle" font-size="14" font-weight="700" fill="#854d0e">retrying</text>
+  <text x="185" y="234" text-anchor="middle" font-size="10.5" fill="#854d0e">同模型 · 同契约</text>
+
+  <!-- fallback -->
+  <rect x="620" y="190" width="150" height="52" rx="26" fill="#fff7ed" stroke="#fb923c" stroke-width="2"/>
+  <text x="695" y="216" text-anchor="middle" font-size="14" font-weight="700" fill="#9a3412">fallback</text>
+  <text x="695" y="234" text-anchor="middle" font-size="10.5" fill="#9a3412">冻结链上只前进</text>
+
+  <!-- completed -->
+  <rect x="240" y="320" width="150" height="52" rx="10" fill="#f0fdf4" stroke="#22c55e" stroke-width="2"/>
+  <text x="315" y="346" text-anchor="middle" font-size="14" font-weight="700" fill="#15803d">completed</text>
+  <text x="315" y="364" text-anchor="middle" font-size="10.5" fill="#166534">终态 · 不复活</text>
+
+  <!-- failed -->
+  <rect x="490" y="320" width="150" height="52" rx="10" fill="#fef2f2" stroke="#ef4444" stroke-width="2"/>
+  <text x="565" y="346" text-anchor="middle" font-size="14" font-weight="700" fill="#b91c1c">failed</text>
+  <text x="565" y="364" text-anchor="middle" font-size="10.5" fill="#7f1d1d">候选耗尽 / 人工介入</text>
+
+  <!-- edges -->
+  <path d="M380 112 C300 130 230 155 200 188" fill="none" stroke="#64748b" stroke-width="1.5" marker-end="url(#m)"/>
+  <text x="262" y="140" font-size="11" fill="#854d0e">瞬态失败（阈值内）</text>
+  <path d="M225 190 C280 160 340 135 392 120" fill="none" stroke="#16a34a" stroke-width="1.5" marker-end="url(#mg)"/>
+  <text x="236" y="168" font-size="11" fill="#166534">成功恢复</text>
+
+  <path d="M500 112 C580 130 650 155 680 188" fill="none" stroke="#64748b" stroke-width="1.5" marker-end="url(#m)"/>
+  <text x="560" y="140" font-size="11" fill="#9a3412">稳定失败 / 阈值已到</text>
+  <path d="M655 190 C600 160 540 135 488 120" fill="none" stroke="#16a34a" stroke-width="1.5" marker-end="url(#mg)"/>
+  <text x="588" y="170" font-size="11" fill="#166534">新模型成功</text>
+
+  <path d="M260 242 C280 280 295 300 310 318" fill="none" stroke="#64748b" stroke-width="1.5" marker-end="url(#m)"/>
+  <path d="M410 122 C380 200 340 270 322 318" fill="none" stroke="#64748b" stroke-width="1.5" marker-end="url(#m)"/>
+  <text x="345" y="250" font-size="11" fill="#166534">Harness 完成</text>
+
+  <path d="M695 242 C660 280 620 305 605 318" fill="none" stroke="#64748b" stroke-width="1.5" marker-end="url(#m)"/>
+  <text x="672" y="290" font-size="11" fill="#7f1d1d">候选耗尽</text>
+  <path d="M470 122 C500 200 540 270 558 318" fill="none" stroke="#64748b" stroke-width="1.5" marker-end="url(#m)"/>
+
+  <!-- invariants -->
+  <rect x="60" y="60" width="230" height="96" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="175" y="82" text-anchor="middle" font-size="12" font-weight="700" fill="#334155">关键不变量</text>
+  <text x="72" y="102" font-size="10.5" fill="#475569">· taskId+subtaskId+contractHash 幂等</text>
+  <text x="72" y="119" font-size="10.5" fill="#475569">· fallback 链创建时冻结，live 配置不改写</text>
+  <text x="72" y="136" font-size="10.5" fill="#475569">· critical 只允许同能力故障转移，不降级</text>
+  <text x="72" y="153" font-size="10.5" fill="#475569">· 质量失败不推进链，交上层验收器</text>
+
+  <defs>
+    <marker id="m" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#64748b"/></marker>
+    <marker id="mg" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#16a34a"/></marker>
+  </defs>
+</svg>

@@ -6,6 +6,8 @@ const STABLE_CODES = new Set([
 ])
 const TRANSIENT_CODES = new Set(['RATE_LIMIT', 'TIMEOUT', 'SERVER', 'TRANSPORT', 'EMPTY_RESPONSE'])
 
+type CandidateBlocked = (candidate: ResolvedCandidate, index: number) => boolean
+
 export function selectionEquals(a: RouteTarget, b: RouteTarget): boolean {
   return a.provider === b.provider && a.model === b.model && (a.reasoningEffort ?? '') === (b.reasoningEffort ?? '')
 }
@@ -23,32 +25,32 @@ export function matchProfile(profiles: readonly ResolvedProfile[], message: stri
 export function classifyFailure(failure: FailureInfo): FailureKind {
   const code = failure.code?.toUpperCase() ?? ''
   if (STABLE_CODES.has(code) || failure.status === 401 || failure.status === 403) return 'stable'
-  if (TRANSIENT_CODES.has(code) || (failure.status !== undefined && failure.status >= 500 && failure.status <= 599)) return 'transient'
+  if (TRANSIENT_CODES.has(code) || failure.status === 429 || (failure.status !== undefined && failure.status >= 500 && failure.status <= 599)) return 'transient'
   return 'other'
 }
 
 export function routeKey(target: RouteTarget): string {
-  return `${target.provider}/${target.model}/${target.reasoningEffort ?? ''}`
+  return JSON.stringify([target.provider, target.model, target.reasoningEffort ?? ''])
 }
 
 export function chooseCandidate(
   profile: ResolvedProfile,
   fromIndex: number,
-  isCoolingDown: (candidate: ResolvedCandidate) => boolean,
+  isBlocked: CandidateBlocked,
 ): { index: number; candidate: ResolvedCandidate } | undefined {
   for (let index = Math.max(0, fromIndex); index < profile.candidates.length; index += 1) {
     const candidate = profile.candidates[index]
-    if (candidate !== undefined && candidate.autoEligible && !isCoolingDown(candidate)) return { index, candidate }
+    if (candidate !== undefined && candidate.autoEligible && !isBlocked(candidate, index)) return { index, candidate }
   }
   return undefined
 }
 
 export function initialDecision(
   profile: ResolvedProfile,
-  isCoolingDown: (candidate: ResolvedCandidate) => boolean,
-  turn?: string,
+  isBlocked: CandidateBlocked,
+  turn?: string | number,
 ): RouteDecision | undefined {
-  const hit = chooseCandidate(profile, 0, isCoolingDown)
+  const hit = chooseCandidate(profile, 0, isBlocked)
   if (hit === undefined) return undefined
   return {
     profileId: profile.id,
@@ -62,10 +64,10 @@ export function initialDecision(
 export function nextDecision(
   profile: ResolvedProfile,
   current: RouteDecision,
-  isCoolingDown: (candidate: ResolvedCandidate) => boolean,
-  turn?: string,
+  isBlocked: CandidateBlocked,
+  turn?: string | number,
 ): RouteDecision | undefined {
-  const hit = chooseCandidate(profile, current.candidateIndex + 1, isCoolingDown)
+  const hit = chooseCandidate(profile, current.candidateIndex + 1, isBlocked)
   if (hit === undefined) return undefined
   return {
     profileId: profile.id,

@@ -1,0 +1,2 @@
+export const QUOTA_ROUTER_NAMESPACE = 'quota-router'
+export const QUOTA_ROUTER_SETTINGS_ROUTE = '/_dsh/quota-router/settings'

@@ -41,6 +41,62 @@ const config = resolveConfig({
 })
 
 describe('quota source-chain routing (sources + modelBySource)', () => {
+  it('validates source priority and rejects unknown source mappings', () => {
+    const profile = { id: 'p', keywords: ['x'], modelBySource: { known: 'm' } }
+    expect(() => resolveConfig({
+      sources: [{ id: 'known', provider: 'p', tier: 'subscription', priority: 1.5 }],
+      profiles: [profile],
+    })).toThrow('priority must be a positive integer')
+    expect(() => resolveConfig({
+      sources: [{ id: 'known', provider: 'p', tier: 'subscription', priority: 1 }],
+      profiles: [{ ...profile, modelBySource: { missing: 'm' } }],
+    })).toThrow('references an unknown source')
+  })
+
+  it('uses declaration order to break priority ties and applies profile reasoning defaults', () => {
+    const resolved = resolveConfig({
+      sources: [
+        { id: 'second', provider: 'p2', tier: 'unlimited', priority: 1 },
+        { id: 'first', provider: 'p1', tier: 'subscription', priority: 1 },
+      ],
+      profiles: [{
+        id: 'p', keywords: ['x'], reasoningEffort: 'medium', modelBySource: {
+          second: 'm2',
+          first: { model: 'm1', reasoningEffort: 'high' },
+        },
+      }],
+    })
+    expect(resolved.profiles[0]?.candidates).toMatchObject([
+      { sourceId: 'second', reasoningEffort: 'medium' },
+      { sourceId: 'first', reasoningEffort: 'high' },
+    ])
+  })
+
+  it('retains disabled sources for observability while excluding them from auto routing', () => {
+    const resolved = resolveConfig({
+      sources: [
+        { id: 'disabled', provider: 'p', tier: 'subscription', priority: 1, enabled: false },
+        { id: 'active', provider: 'p', tier: 'unlimited', priority: 2 },
+      ],
+      profiles: [{ id: 'p', keywords: ['x'], modelBySource: { disabled: 'm1', active: 'm2' } }],
+    })
+    expect(resolved.profiles[0]?.candidates.map((candidate) => [candidate.sourceId, candidate.autoEligible])).toEqual([['disabled', false], ['active', true]])
+  })
+
+  it('requires an explicit global opt-in before paid sources enter automatic chains', () => {
+    const base = {
+      sources: [
+        { id: 'free', provider: 'free', tier: 'free' as const, priority: 1 },
+        { id: 'paid', provider: 'paid', tier: 'paid' as const, priority: 2, autoEligible: true },
+      ],
+      profiles: [{ id: 'p', keywords: ['x'], modelBySource: { free: 'm1', paid: 'm2' } }],
+    }
+    const blocked = resolveConfig(base).profiles[0]!
+    expect(blocked.candidates.map((candidate) => candidate.autoEligible)).toEqual([true, false])
+    const optedIn = resolveConfig({ ...base, allowPaidFallback: true }).profiles[0]!
+    expect(optedIn.candidates.map((candidate) => candidate.autoEligible)).toEqual([true, true])
+  })
+
   it('expands modelBySource into candidates ordered by global source priority', () => {
     const simple = config.profiles.find((profile) => profile.id === 'simple')!
     // sources priority: opencode(1) < token-share(3) < starchasing(4)
@@ -68,9 +124,13 @@ describe('quota source-chain routing (sources + modelBySource)', () => {
     expect(nextDecision(hard, difficult, healthy)?.selection).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-terra' })
   })
 
+  it('uses an unambiguous health key when provider or model identifiers contain slashes', () => {
+    expect(routeKey({ provider: 'p', model: 'a/b' })).not.toBe(routeKey({ provider: 'p/a', model: 'b' }))
+  })
+
   it('skips cooled-down and paid(auto-ineligible) candidates', () => {
     const simple = config.profiles.find((profile) => profile.id === 'simple')!
-    const coolingFree = (candidate: { provider: string; model: string }) => routeKey(candidate) === 'opencode/mimo-v2.5-free/'
+    const coolingFree = (candidate: { provider: string; model: string }) => routeKey(candidate) === JSON.stringify(['opencode', 'mimo-v2.5-free', ''])
     // free is cooling → falls to token-share/mini; paid starchasing is never auto-picked
     expect(initialDecision(simple, coolingFree)?.selection).toMatchObject({ provider: 'token-share', model: 'gpt-5.4-mini' })
     const allCooling = () => true
@@ -92,6 +152,7 @@ describe('quota source-chain routing (sources + modelBySource)', () => {
     expect(classifyFailure({ code: 'INSUFFICIENT_BALANCE' })).toBe('stable')
     expect(classifyFailure({ status: 403 })).toBe('stable')
     expect(classifyFailure({ code: 'TIMEOUT' })).toBe('transient')
+    expect(classifyFailure({ status: 429 })).toBe('transient')
     expect(classifyFailure({ status: 502 })).toBe('transient')
     expect(classifyFailure({ code: 'CONTEXT_WINDOW_EXCEEDED' })).toBe('other')
   })
