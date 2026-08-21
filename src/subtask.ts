@@ -244,6 +244,18 @@ export class SubtaskRouter {
   }
 
   route(request: SubtaskRouteRequest): SubtaskRouteResult {
+    if (!TASK_CLASSES.includes(request.taskClass)) throw new QuotaRouterError('REQUEST', `taskClass must be one of ${TASK_CLASSES.join(', ')}`)
+    if (!COMPLEXITIES.includes(request.complexity)) throw new QuotaRouterError('REQUEST', `complexity must be one of ${COMPLEXITIES.join(', ')}`)
+    if (!PRECISIONS.includes(request.precision)) throw new QuotaRouterError('REQUEST', `precision must be one of ${PRECISIONS.join(', ')}`)
+    if (request.classificationConfidence !== undefined && (!Number.isFinite(request.classificationConfidence) || request.classificationConfidence < 0 || request.classificationConfidence > 1)) {
+      throw new QuotaRouterError('REQUEST', 'classificationConfidence must be between 0 and 1')
+    }
+    if (request.uncertaintyPolicy !== undefined && !(['conservative', 'manual', 'default'] as const).includes(request.uncertaintyPolicy)) {
+      throw new QuotaRouterError('REQUEST', 'uncertaintyPolicy must be conservative, manual or default')
+    }
+    if (request.fallbackMode !== undefined && !FALLBACK_MODES.includes(request.fallbackMode)) {
+      throw new QuotaRouterError('REQUEST', `fallbackMode must be one of ${FALLBACK_MODES.join(', ')}`)
+    }
     this.counters.route_requests += 1
     this.emit({ type: 'route-requested', ...this.requestFields(request) })
 
@@ -258,7 +270,7 @@ export class SubtaskRouter {
     const activeLeaseId = this.activeBySubtask.get(subtaskKey)
     const active = activeLeaseId === undefined ? undefined : this.leases.get(activeLeaseId)
     if (active !== undefined && !isTerminal(active.status)) {
-      if (active.contractHash !== request.contractHash) {
+      if (active.contractVersion !== request.contractVersion || active.contractHash !== request.contractHash) {
         return this.reject(request, 'lease-contract-mismatch', 'an active lease exists for this subtask under a different contract')
       }
       return { ok: true, lease: { ...active, fallbackModels: [...active.fallbackModels] }, reused: true }
@@ -368,6 +380,7 @@ export class SubtaskRouter {
 
     lease.fallbackIndex = nextIndex
     lease.selectedModel = nextModel
+    this.transientFailures.delete(leaseId)
     lease.status = 'fallback'
     lease.updatedAt = this.now()
     this.counters.fallback_count += 1

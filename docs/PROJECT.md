@@ -1,160 +1,167 @@
-# Quota Router：给 DSH 一条可解释的多源模型 fallback 链
+# Quota Router 1.0：让 DSH 的模型路由可控、可解释、可衡量
 
-> `@liyuk/dsh-quota-router` 是 DeepSeek Harness（DSH）的一个**纯策略插件**：它不注册 provider、不保存凭据、不猜模型能力，只在 DSH 已经知道的路由里做一件事——**为每个任务选出一条有序、可解释、可审计的候选链，并在失败时沿链有界前进**。
->
-> npm：<https://www.npmjs.com/package/@liyuk/dsh-quota-router> · 仓库：<https://github.com/Liyuk/dsh-quota-router> · 许可证 MIT
+> `@liyuk/dsh-quota-router@1.0.0` 是 DeepSeek Harness（DSH）的策略层插件。它不注册 provider、不保存凭据、不训练模型，也不接管工具或上下文压缩；它只在 DSH 已经知道的 provider/model 中，为每个任务选择路线，并在基础设施失败时按规则恢复。
 
-## 一、要解决的问题
+## 一句话说明
 
-用过多个模型来源（订阅、免费共享池、付费 API）的人都遇到过这些情况：
+Quota Router 把“这个任务应该用什么模型”和“哪个来源应该优先使用”分开配置，然后为每个任务生成一条有顺序的候选链。
 
-- 订阅额度用完，回合直接报错，需要手工切换 provider 重问一次；
-- 为了"保险"把默认模型设成最贵的，简单翻译也在烧付费 token；
-- 限流抖动时反复重试同一个坏路由，或者反过来，一次超时就慌忙切到付费源；
-- 出问题后说不清"这一轮到底用了哪个模型、为什么"。
-
-根因是两个本该分开的问题被搅在一起了：
-
-1. **先用哪个来源？**——这是全局的成本/风险排序问题（订阅 → 免费 → 付费）。
-2. **到了这个来源，这个任务该用哪个模型？**——这是按任务质量分层的问题（简单任务用 mini，硬核编码用 terra）。
-
-大多数"全局默认模型 + 一条全局 fallback"的方案只能回答其中一个。Quota Router 的核心思想就是把这两个维度**正交化**。
-
-## 二、核心思想：来源优先级 × 任务模型分解
-
-![架构图](./assets/architecture.svg)
-
-配置里只有两个核心概念：
-
-```yaml
-sources:            # 问题 1：全局来源顺序（priority 越小越先试）
-  - { id: opencode-go, provider: opencode-go, tier: subscription, priority: 1 }
-  - { id: token-share, provider: token-share, tier: free,         priority: 2 }
-  - { id: starchasing, provider: starchasing, tier: paid,         priority: 3 }
-
-profiles:           # 问题 2：每个任务在每个来源用什么模型
-  - id: coding
-    keywords: ["写代码", "修复", "bug", "fix"]
-    modelBySource: { opencode-go: mimo-v2.5, token-share: gpt-5.6-luna }
-  - id: hard-coding
-    keywords: ["死锁", "并发", "deadlock", "concurrency"]
-    modelBySource: { opencode-go: mimo-v2.5, token-share: gpt-5.6-terra }
-```
-
-运行时把两者叉乘展开成每个任务自己的候选链：
+例如：
 
 ```text
-用户消息 ──▶ first-match 命中 profile
-             ├─ coding:      opencode-go/mimo-v2.5 → token-share/gpt-5.6-luna
-             └─ hard-coding: opencode-go/mimo-v2.5 → token-share/gpt-5.6-terra
+普通编码：订阅源 / fast-model → 免费源 / capable-model
+高难编码：订阅源 / fast-model → 免费源 / strong-model
 ```
 
-注意 `coding` 和 `hard-coding` **故意共享同一个便宜 primary**。如果路由器只记住"当前 provider/model"，这两个任务在选中 `opencode-go/mimo-v2.5` 之后就无法区分了；Quota Router 为每个 DSH 回合保存 `profileId + candidateIndex` 决策身份，所以配额失败时，普通编码降级到 Luna，硬核编码降级到更强的 Terra——**同一个起点，各自走向各自设计好的第二跳**。这是整个设计里最关键的一个细节。
+两个任务可以共享第一跳，但 fallback 不会混淆，因为 router 会在每个 DSH turn 内保留任务 Profile 和候选位置。
 
-## 三、失败时发生什么
+## 1. 现在有什么能力
 
-![fallback 决策流程](./assets/fallback-flow.svg)
+### 任务匹配与模型选择
 
-失败分类是保守的，且两类失败待遇不同：
+- 按关键词匹配任务 Profile，按 Profile 顺序执行 first-match；
+- 为每个 Profile 配置关键词、默认 reasoning effort 和每个来源的模型；
+- 依据全局 source priority 展开每个任务自己的候选链；
+- 支持 subscription、free、unlimited、low-price、paid、manual、emergency 等来源标签；
+- `paid` 默认不自动使用，`manual` 和 `emergency` 不自动选择；
+- 只使用 DSH 已注册、且通过 DSH native provider/model validation 的候选。
 
-| 失败类型 | 例子 | 行为 |
-| --- | --- | --- |
-| **稳定失败** | QUOTA、余额不足、401/403 | 立即前进到下一健康候选，并要求 DSH **同轮重试**——配额不会自己恢复，重试是浪费 |
-| **瞬态失败** | 429、5xx、超时、传输中断 | 先交给 DSH 正常重试；同一路由累计达到阈值（默认 2）才进入 60s cooldown 并前进 |
-| **其他** | 上下文超限等 | 不动。这不是换模型能解决的问题 |
+### 失败恢复
 
-四条硬规则保证行为可预测：
-
-1. **forward-only**：候选只前进不回头，不会在两个坏路由之间震荡；
-2. **绝不越权**：`paid` 来源默认被跳过，除非显式 `allowPaidFallback: true`；`manual`/`emergency` 永远不自动选择；候选耗尽时保留 DSH 原始错误，绝不静默用未授权来源"救场"；
-3. **先校验后写入**：每个候选都要先通过 DSH 原生 provider/model 目录校验，没通过校验的路由不会写进请求头；
-4. **可审计**：每次选择、fallback、cooldown、用量都记录在内存 ledger 里，`quota_router_status` 工具随时可查。
-
-## 四、Settings 页面效果
-
-插件带一个 DSH Web 设置页（Settings → Quota Router），所有策略可视化编辑。实际页面分三层：
-
-- **首屏摘要**：当前每个任务展开后的候选链投影，每一跳标注 `自动` / `跳过` 徽章。比如一个真实配置会显示 `coding` 任务：`deepseek/deepseek-chat (high)`（priority 1 · free · 自动候选）→ `openai/gpt-4.1 (medium)`（priority 2 · paid · **付费保护未开启**）——付费保护未开启时，付费跳会明确显示为跳过而不是被隐藏，你能看见"如果我打开开关会发生什么"。
-- **编辑弹层**：来源可拖动排序（↑↓ 自动重排 priority）、provider 从本地 DSH 目录下拉选择、模型输入框带目录补全；重复 ID、缺关键词、引用不存在的来源等错误会在保存前列出并禁用保存按钮。
-- **职责三分栏**：页面顶部明确"你配置什么（优先级/关键词/映射/阈值）、插件保证什么（first-match/forward-only/cooldown）、DSH 管理什么（provider/凭据/目录）"——边界写在 UI 上，避免误解这是一个凭据管理器。
-
-配置通过 revision 乐观锁写回 DSH Settings，保存后路由器实时重新校验候选，无需重启。
-
-## 五、进阶：task-aware 子任务路由层（v0.2+）
-
-在关键词路由之上，包里还有一个面向 Agent/Planner 场景的显式路由层（`SubtaskRouter`，独立导出，不影响 v0.1 行为）。核心对象是**子任务模型租约**：
-
-![lease 状态机](./assets/lease-state-machine.svg)
-
-上层把已经拆好的 subtask 连同结构化元数据交给 router：
-
-```ts
-import { SubtaskRouter } from '@liyuk/dsh-quota-router'
-
-const router = new SubtaskRouter({ policies })
-const result = router.route({
-  taskId: 'T1', subtaskId: 'S3',
-  contractVersion: 'v1', contractHash: 'sha256-…',   // 契约身份
-  taskClass: 'coding', complexity: 'high', precision: 'high',
-  allowedModels: ['opencode-go/mimo-v2.5', 'token-share/gpt-5.6-terra'],
-})
-// result.lease.selectedModel === 'opencode-go/mimo-v2.5'
-// 后续 turn 重复 route() → 幂等返回同一 lease，模型在 subtask 内保持稳定
-```
-
-设计要点（完整方案见 [task-aware-routing-plan.md](./task-aware-routing-plan.md)）：
-
-- **显式分类优先于关键词猜测**：`taskClass/complexity/precision` 由上层声明，router 不在每轮重新猜任务类型，也不内嵌 LLM 分类器；
-- **契约稳定**：同一 `taskId+subtaskId+contractHash` 幂等；契约变了返回 `lease-contract-mismatch` 而不是悄悄改写旧租约；
-- **权限收紧而非放大**：`allowedModels` 交集为空返回 `no-compatible-model`；`preferredModel` 越出允许集返回 `preferred-model-not-allowed`；
-- **critical 不降级**：关键任务允许同能力故障转移，但候选耗尽返回 `manual-intervention-required`，绝不自动降到便宜模型；
-- **质量失败不换模型**：语义质量问题交上层验收器决定 review/repair/replan，router 只处理基础设施失败；
-- **可回放遥测**：`route-requested/selected/retried/fallback/completed/failed/outcome-linked` 事件流 + 计数器，默认不记录 prompt 全文。
-
-一句话定位：**已拆分子任务的能力约束模型路由器**——它不做 Planner，只保护"一次可解释的模型选择在 subtask 内的连续性"。
-
-## 六、收益：怎么衡量"省了钱"
-
-诚实的口径很重要。"选择了便宜模型"不等于"产生了收益"——如果便宜模型带来更多返工，总成本反而上升。所以统计分两层：
-
-**router 直接可审计的：**
-
-- 便宜 primary 的使用比例（`primary_selections` / 各 tier 用量）；
-- primary 直接完成比例（`primary_successes`）；
-- fallback 是否真正恢复（`fallback_recovery_count / fallback_count`）；
-- 各 tier 的 token 用量（ledger 按 tier 聚合 input/output/cache/reasoning token）。
-
-**需要上层回传的**：`RouteOutcome`（accepted / quality-failed / needs-replan）关联到 lease 之后，才能算 accepted 率、返工率，以及只有存在配对 baseline 时才估算的净节省：
-
-```text
-saving = baseline_resource_for_accepted_subtasks
-       - router_resource_for_accepted_subtasks
-```
-
-实践中的典型效果：把订阅源放在 priority 1、免费池放 2、付费源放 3 且默认关闭付费 fallback 后，日常流量几乎全部落在前两跳，付费源只在你**显式打开开关**后才参与兜底——支出是一个明确的策略决定，而不是一次故障的副作用。
-
-## 七、安全模型与边界
-
-| 区域 | 归属 |
+| 失败 | Router 的行为 |
 | --- | --- |
-| 来源顺序、任务映射、阈值、冷却 | 你（配置） |
-| first-match、forward-only、cooldown 算法 | 插件（固定实现） |
-| provider 注册、凭据、模型目录、adapter retry | DSH（router 从不触碰） |
+| 配额、余额、401/403 等稳定失败 | 立即沿当前任务候选链前进，并请求 DSH 在同一轮重建请求 |
+| 429、5xx、超时、传输中断等暂态失败 | 先交给 DSH 的正常 adapter retry；达到配置阈值后进入 cooldown，再前进 |
+| 上下文超限、语义质量不佳等非路由问题 | 不擅自换模型，保留 DSH 原始处理路径 |
 
-`tier` 只是你的成本/用途标签，不查价格、不查余额、不改变排序。插件不伪造消息、不注入事件、不修改上下文压缩。
+恢复规则是 forward-only：候选只向后移动，不在坏路由之间来回震荡。所有候选都耗尽时，保留原始 DSH 错误。
 
-## 八、快速开始
+### 稳定性与可观察性
+
+- per-turn identity：同一轮沿用原始 Profile、candidate index 和 route fingerprint；
+- bounded idempotent receipts：事件重放不会在保留窗口内重复记账；
+- ledger 记录 selected、retried、fallback、cooldown、completed、failed 和按 tier 聚合的用量；
+- `quota_router_status` 提供运行时状态；
+- DSH Web 的 Settings → Quota Router 提供策略编辑、候选链预览和付费保护提示；
+- Route Receipt 提供按 session 查看路由时间线。
+
+### Task-aware API
+
+`SubtaskRouter` 为已经拆好的 subtask 提供显式模型租约：
+
+- 使用 `taskClass`、`complexity`、`precision` 等结构化约束，而不是每轮重新猜任务；
+- 使用 `taskId + subtaskId + contractHash` 保持幂等；
+- `allowedModels` 只收紧候选，不扩大权限；
+- critical 任务在候选耗尽时要求人工介入，不静默降到不合适的模型；
+- 语义质量失败交给上层验收器，不把它误判成 provider 故障。
+
+它不是 Planner，也不负责拆任务、审核答案或重新规划。
+
+## 2. 能节省什么
+
+Quota Router 的直接节省来自“把请求放到合适的来源和模型上”，而不是来自减少每次请求的工具 schema。
+
+可直接观察的收益包括：
+
+- 订阅、免费或低价来源的使用比例提高；
+- paid 来源保持显式 opt-in，避免故障时意外付费；
+- 简单任务不必默认使用最贵或最强模型；
+- 已知配额故障不再反复重试同一个不可用来源；
+- fallback 恢复后不需要用户手工复制问题、切模型、重新发送。
+
+不要把“选了便宜模型”直接称为“节省”。如果便宜模型导致更多返工，净成本可能更高。建议按以下口径评估：
+
+```text
+route_cost = input + output + cache + reasoning tokens，按来源和模型分组
+
+fallback_recovery = fallback 后最终完成的 turns / fallback turns
+
+net_saving = baseline 完成同等任务的资源
+           - router 完成同等任务的资源
+```
+
+`net_saving` 只有在有可比 baseline，并且能关联 accepted / quality-failed / needs-replan 结果时才成立。插件自身可以记录路由和 token；任务是否完成、是否返工，需要上层提供。
+
+## 3. 明确不包含什么
+
+Quota Router 1.0 不包含以下能力：
+
+- 不训练、微调或改善模型本身；
+- 不负责 provider、凭据、模型目录和模型能力定义；
+- 不负责 adapter retry 的具体实现，只与 DSH 的 retry 生命周期协作；
+- 不负责工具按需加载、tool schema 隐藏、tool search/load 或 skill search/load；
+- 不负责上下文压缩、摘要、检索、记忆或 compaction 后的工具重新注入；
+- 不保证输出质量、低价模型一定成功或 fallback 一定恢复；
+- 不提供跨进程持久化账本，不是永久账单系统；
+- 不读取 prompt 全文来做成本推断，也不把上下文 token 节省冒充模型调用成本节省。
+
+工具可见性和上下文 token 优化属于 DSH 或 `dsh-economizer` 一类的上下文层。Quota Router 可以与它们组合，但两者的指标必须分开：
+
+```text
+context_cost = 工具 schema、prompt、cache、compaction 相关观察
+route_cost   = provider、model、input/output/reasoning token 和 fallback
+```
+
+本版本参考了 dsh-economizer 对稳定接口、幂等状态、fingerprint 和离线评估的做法，但没有复制它的工具延迟加载或 compaction 注入实现。
+
+## 4. DSH、用户和插件各自负责什么
+
+| 范围 | 负责人 | 说明 |
+| --- | --- | --- |
+| 来源顺序、Profile、关键词、模型映射 | 用户 | Settings → Quota Router |
+| 付费保护、暂态阈值、cooldown、ledger 上限 | 用户 | 成本和风险策略 |
+| first-match、native validation、forward-only、turn identity | Quota Router | 固定路由规则 |
+| provider、凭据、模型目录、模型能力 | DSH | DSH Models |
+| adapter retry、请求执行 | DSH | router 与其协作 |
+| 上下文压缩和工具可见性 | DSH / 上下文插件 | `compaction-basic` 或相应插件 |
+| 任务拆解、答案验收、质量返工 | 上层应用 | Planner / evaluator / workflow |
+
+## 5. 1.0 的升级意义
+
+从 0.2.x 到 1.0.0，重点不是声称增加了一个不存在的“自动省 token”功能，而是把已实现的路由契约正式稳定下来：
+
+- source priority × task model mapping 的两层配置模型；
+- stable / transient failure 的差异化恢复；
+- forward-only、paid protection 和 native validation 安全边界；
+- per-turn route identity、bounded idempotent receipt 和 session Route Receipt；
+- `SubtaskRouter` 的显式能力约束和模型租约；
+- Settings、status tool、receipt 和 ledger 的可观察性；
+- 对 route cost、context cost、quality outcome 和 net saving 的清晰分账。
+
+### 兼容说明
+
+现有 `quota-router` 配置结构保持兼容：`sources`、`profiles`、`modelBySource`、`priority`、`allowPaidFallback`、`transientFailureThreshold`、`cooldownMs` 和 `ledgerLimit` 的语义不变。升级后仍需使用匹配 DSH rc.8 运行时的插件构建产物，并重启对应 DSH profile。
+
+Receipt 和 ledger 是进程内 bounded 记录。session resume、进程重启后的历史恢复以及 durable cross-process ledger 不属于 1.0 的保证范围。
+
+## 6. 快速开始
 
 ```bash
 npm install @liyuk/dsh-quota-router
 ```
 
-（npm 上已发布 `v0.1.3`，包内含 `lib` 产物、`src` 源码、全部文档与示例配置。）
+打开 DSH Web 的 Settings → Quota Router：
 
-在 DSH 配置的 `quota-router` 命名空间下放入策略（完整示例见 [examples/quota-router.example.yaml](../examples/quota-router.example.yaml)），或直接打开 Settings → Quota Router 可视化编辑。运行期用 `quota_router_status` 工具查看决策、cooldown 与用量。
+1. 添加已在 DSH Models 中注册的来源；
+2. 设置来源 priority；
+3. 创建任务 Profile 和关键词；
+4. 为每个来源选择模型；
+5. 默认保持 paid fallback 关闭；
+6. 用展开后的候选链检查实际顺序；
+7. 在新 session 中观察 Route Receipt，或使用 `quota_router_status` 查看运行状态。
 
-开发验证：`pnpm test`（44 项单测/集成）· `pnpm accept:router`（真实 DSH AgentLoop 验收：同轮 QUOTA fallback + profile 专属链）· `pnpm check` · `pnpm build`。
+完整配置见 [configuration.md](./configuration.md)，策略示例见 [strategy.md](./strategy.md)，task-aware API 见 [task-aware-routing-plan.md](./task-aware-routing-plan.md)。
 
----
+## 7. 社区讨论时应如何描述
 
-*相关文档：[配置参考](./configuration.md) · [多源策略指南](./strategy.md) · [task-aware 路由方案](./task-aware-routing-plan.md)*
+推荐说法：
+
+> Quota Router 是 DSH 的多来源模型路由和故障恢复插件。它让用户按任务配置模型链，优先使用订阅/免费/低价来源，并在配额、权限、限流或传输故障时进行可控 fallback。它能衡量路由成本和恢复情况，但不把工具 schema 优化或上下文压缩节省冒充成模型调用节省。
+
+不推荐说法：
+
+- “自动让所有请求更便宜”；
+- “保证省 token”；
+- “自动提高模型质量”；
+- “包含工具延迟加载和 compaction 优化”；
+- “ledger 是永久账单”。

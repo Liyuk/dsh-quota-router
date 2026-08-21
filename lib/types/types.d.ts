@@ -83,6 +83,12 @@ export interface RouteDecision {
     candidateIndex: number;
     selection: RouteTarget;
     sourceTier: SourceTier;
+    /** Stable policy identity for diagnostics and receipts. */
+    policyVersion?: string;
+    /** Stable profile/source identity for diagnostics and receipts. */
+    candidateIdentity?: string;
+    /** Deterministic fingerprint of policy, candidate, route, validation and health facts. */
+    routeDecisionFingerprint?: string;
     /** DSH turn identity when available. */
     turn?: string | number;
 }
@@ -119,5 +125,68 @@ export interface UsageTotals {
     cacheReadTokens: number;
     cacheWriteTokens: number;
     reasoningTokens: number;
+}
+export type RouteReceiptType = 'selected' | 'retried' | 'fallback' | 'cooldown' | 'completed' | 'failed';
+export type ContextObservationStatus = 'unknown' | 'present' | 'absent';
+export interface RouteReceipt {
+    eventId: string;
+    eventType: RouteReceiptType;
+    policyVersion: string;
+    policyFingerprint?: string;
+    occurredAt: string;
+    sequence?: number;
+    agentId?: string;
+    sessionId?: string;
+    turnId?: string | number;
+    taskId?: string;
+    subtaskId?: string;
+    profileId?: string;
+    candidateIndex?: number;
+    candidateIdentity?: string;
+    route?: RouteTarget;
+    sourceTier?: SourceTier;
+    routeDecisionFingerprint?: string;
+    failureCode?: string;
+    outcome?: 'accepted' | 'quality-failed' | 'needs-replan' | 'failed';
+    usage?: Partial<UsageTotals>;
+    /** @deprecated use eventType and occurredAt. */
+    type?: RouteReceiptType;
+    /** @deprecated use occurredAt. */
+    at?: number;
+}
+export interface RouteReceiptSnapshot {
+    receipts: RouteReceipt[];
+    deduplicated: number;
+    conflicts: number;
+}
+export type SessionReceiptStatus = 'active' | 'completed' | 'failed' | 'fallback' | 'unknown';
+export interface SessionReceiptTurn {
+    turnId: string;
+    profileId?: string;
+    events: RouteReceipt[];
+    status: SessionReceiptStatus;
+    firstRoute?: string;
+    finalRoute?: string;
+}
+export interface SessionReceiptSnapshot {
+    sessionId: string;
+    policyVersion?: string;
+    policyFingerprint?: string;
+    receipts: RouteReceipt[];
+    turns: SessionReceiptTurn[];
+    summary: {
+        turns: number;
+        selected: number;
+        retries: number;
+        fallbacks: number;
+        cooldowns: number;
+        completed: number;
+        failed: number;
+    };
+    usageByTier: Record<string, UsageTotals>;
+    completeness: 'complete-in-process' | 'truncated' | 'not-available';
+    droppedReceipts: number;
+    deduplicated: number;
+    conflicts: number;
 }
 //# sourceMappingURL=types.d.ts.map

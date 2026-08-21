@@ -156,7 +156,7 @@ v0.1 先注册只读 `quota_router_status` 工具；Web UI 和可重放 projecti
 
 ## 6. DSH 集成边界
 
-已对照 DSH rc.6 源码（`dsh-agent-loop/lib/index.js`、`dsh-agent/lib/types/dispatch.js`、`dsh-llm/lib/index.js`）核实：
+已对照 DSH rc.8 源码（`dsh-agent-loop`、`dsh-agent`、`dsh-llm`、`dsh-session` 公共运行时类型）核实：
 
 - `agent/pre-step`：waterfall，payload 带有本轮精确的 `{ turn, messages, agent }`；插件在此匹配 user message、等待原生目录校验并绑定 turn，避免队列/丢弃消息造成 route 与 turn 错配。
 - `agent/request-error`：waterfall，payload `{ turn, step, provider, failure, retryPolicy, signal, agent }`；`failure` 是 `LlmError.failure = { message, code, status? }`。返回 `{ kind: 'retry' }` 会让 driver `continue`，走 `agent/request` 重新构建请求——同一轮换路由此生效。

@@ -98,6 +98,14 @@ describe('SubtaskRouter route()', () => {
     expect(!malformed.ok && malformed.code).toBe('invalid-subtask-contract')
   })
 
+  it('rejects runtime-invalid task metadata and confidence outside 0..1', () => {
+    expect(() => router().route(request({ taskClass: 'not-a-task' as never }))).toThrow('taskClass')
+    expect(() => router().route(request({ complexity: 'extreme' as never }))).toThrow('complexity')
+    expect(() => router().route(request({ precision: 'urgent' as never }))).toThrow('precision')
+    expect(() => router().route(request({ classificationConfidence: 1.1 }))).toThrow('classificationConfidence')
+    expect(() => router().route(request({ classificationConfidence: -0.1 }))).toThrow('classificationConfidence')
+  })
+
   it('applies uncertainty policy on low classification confidence', () => {
     const manual = router().route(request({ classificationConfidence: 0.2, uncertaintyPolicy: 'manual' }))
     expect(!manual.ok && manual.code).toBe('ambiguous-classification')

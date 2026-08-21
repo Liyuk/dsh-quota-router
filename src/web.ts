@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { SettingsConflictError } from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { QUOTA_ROUTER_NAMESPACE, QUOTA_ROUTER_SETTINGS_ROUTE } from './shared.ts'
-import type { QuotaRouterConfig } from './types.ts'
+import { QUOTA_ROUTER_NAMESPACE, QUOTA_ROUTER_RECEIPTS_ROUTE, QUOTA_ROUTER_SETTINGS_ROUTE } from './shared.ts'
+import type { QuotaRouterConfig, SessionReceiptSnapshot } from './types.ts'
 
 interface JsonSuccess<T> { ok: true; value: T }
 interface JsonError { ok: false; error: { code: string; message: string } }
@@ -23,6 +23,8 @@ interface SaveRequest {
   expectedRevision: number
   value: QuotaRouterConfig
 }
+
+type ReceiptSnapshotReader = (sessionId: string) => SessionReceiptSnapshot
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -44,7 +46,8 @@ function reject(res: ServerResponse, status: number, code: string, message: stri
 }
 
 function sameOrigin(req: IncomingMessage): boolean {
-  if (req.headers['sec-fetch-site'] === 'cross-site') return false
+  const fetchSite = req.headers['sec-fetch-site']
+  if (fetchSite === 'cross-site') return false
   const origin = req.headers.origin
   if (origin === undefined) {
     const address = req.socket.remoteAddress
@@ -88,7 +91,7 @@ function parseSave(value: unknown): SaveRequest {
 }
 
 export class QuotaRouterWebBackend {
-  constructor(private readonly ctx: Context) {}
+  constructor(private readonly ctx: Context, private readonly receipts?: ReceiptSnapshotReader) {}
 
   private snapshot(): SettingsSnapshot {
     const descriptor = this.ctx.settings.describe().find((entry) => String(entry.ns) === QUOTA_ROUTER_NAMESPACE)
@@ -106,11 +109,7 @@ export class QuotaRouterWebBackend {
 
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method === 'GET') {
-      try {
-        json(res, 200, { ok: true, value: this.snapshot() })
-      } catch {
-        reject(res, 503, 'settings-unavailable', 'Quota Router settings are unavailable')
-      }
+      try { json(res, 200, { ok: true, value: this.snapshot() }) } catch { reject(res, 503, 'settings-unavailable', 'Quota Router settings are unavailable') }
       return
     }
     if (req.method !== 'POST') {
@@ -125,7 +124,6 @@ export class QuotaRouterWebBackend {
     let request: SaveRequest
     try {
       request = parseSave(await readBody(req))
-      if (!isRecord(request.value)) throw new TypeError('settings value must be an object')
     } catch (error) {
       reject(res, error instanceof RangeError ? 413 : 400, 'invalid-request', error instanceof Error ? error.message : 'Invalid settings request')
       return
@@ -139,15 +137,37 @@ export class QuotaRouterWebBackend {
       reject(res, conflict ? 409 : 400, conflict ? 'settings-conflict' : 'settings-rejected', conflict ? 'Settings changed; reload and retry' : 'Settings were rejected')
     }
   }
+
+  async handleReceipts(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== 'GET') {
+      res.setHeader('Allow', 'GET')
+      reject(res, 405, 'method-not-allowed', 'Use GET')
+      return
+    }
+    if (!sameOrigin(req)) {
+      reject(res, 403, 'origin-rejected', 'The request must originate from this DSH Web application')
+      return
+    }
+    if (this.receipts === undefined) {
+      reject(res, 503, 'receipts-unavailable', 'Route receipts are unavailable')
+      return
+    }
+    const sessionId = new URL(req.url ?? '/', 'http://quota-router.local').searchParams.get('sessionId')
+    if (sessionId === null || sessionId.trim() === '' || sessionId.length > 256) {
+      reject(res, 400, 'invalid-session', 'A valid sessionId is required')
+      return
+    }
+    try { json(res, 200, { ok: true, value: this.receipts(sessionId) }) } catch { reject(res, 503, 'receipts-unavailable', 'Route receipts are unavailable') }
+  }
 }
 
-export function installQuotaRouterWeb(ctx: Context): void {
-  const backend = new QuotaRouterWebBackend(ctx)
+export function installQuotaRouterWeb(ctx: Context, receipts?: ReceiptSnapshotReader): void {
+  const backend = new QuotaRouterWebBackend(ctx, receipts)
   ctx.inject(['webServer'], (webCtx) => {
-    webCtx.effect(() => webCtx.webServer.register({
-      kind: 'exact',
-      path: QUOTA_ROUTER_SETTINGS_ROUTE,
-      handler: (req, res) => backend.handle(req, res),
-    }), 'dsh-quota-router: settings route')
+    webCtx.effect(() => {
+      const disposeSettings = webCtx.webServer.register({ kind: 'exact', path: QUOTA_ROUTER_SETTINGS_ROUTE, handler: (req, res) => backend.handle(req, res) })
+      const disposeReceipts = webCtx.webServer.register({ kind: 'exact', path: QUOTA_ROUTER_RECEIPTS_ROUTE, handler: (req, res) => backend.handleReceipts(req, res) })
+      return () => { disposeSettings(); disposeReceipts() }
+    }, 'dsh-quota-router: settings and receipts routes')
   })
 }

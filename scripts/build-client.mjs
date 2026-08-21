@@ -6,7 +6,7 @@ const root = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
 const outputPath = join(root, 'lib', 'client.js')
 const stripMap = (source) => source.replace(/\n?\/\/# sourceMappingURL=.*$/u, '')
 const rewriteRequire = (source) => stripMap(source).replaceAll('require(', '__quotaRequire(')
-const moduleNames = ['catalog', 'SettingsStyles', 'Settings']
+const moduleNames = ['catalog', 'SettingsStyles', 'Settings', 'receipt-store', 'RouteReceiptView']
 const modules = await Promise.all(moduleNames.map(async (name) => [name, rewriteRequire(await readFile(join(root, '.client-build', `${name}.js`), 'utf8'))]))
 const entry = rewriteRequire(await readFile(join(root, '.client-build', 'index.js'), 'utf8'))
 const factories = modules.map(([name, source]) => `"./${name}": (module, exports) => {\n${source}\n}`).join(',\n')

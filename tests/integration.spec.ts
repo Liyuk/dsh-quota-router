@@ -107,6 +107,10 @@ describe('DSH event integration', () => {
     expect(harness.tool.name).toBe('quota_router_status')
     expect(harness.tool.output.schema).toEqual({ type: 'object' })
     expect(harness.tool.output.render({}, { ok: true })).toEqual([{ type: 'text', text: '{"ok":true}' }])
+    const status = await harness.tool.execute({})
+    expect(status.ledger.receipts.receipts).toHaveLength(2)
+    expect(status.ledger.receipts.receipts.map((receipt: any) => receipt.type)).toEqual(['selected', 'fallback'])
+    expect(status.ledger.receipts.receipts.every((receipt: any) => typeof receipt.routeDecisionFingerprint === 'string' && receipt.routeDecisionFingerprint.length === 64)).toBe(true)
     dispose()
   })
 
@@ -247,6 +251,7 @@ describe('DSH event integration', () => {
     const status = await harness.tool.execute({})
     expect(status.cooldowns).toHaveLength(1)
     expect(status.ledger.cooldowns.at(-1)).toMatchObject({ state: 'opened' })
+    expect(status.ledger.receipts.receipts.map((receipt: any) => receipt.eventType)).toEqual(['selected', 'retried', 'cooldown', 'fallback'])
     dispose()
   })
 
@@ -267,6 +272,26 @@ describe('DSH event integration', () => {
     dispose()
   })
 
+  it('records each repeated transient retry and usage-only stream chunks', async () => {
+    const harness = createHarness({
+      ...sourceChain,
+      transientFailureThreshold: 3,
+      profiles: [{ id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } }],
+    })
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+    await startTurn(harness, 1, 'fix this bug')
+    const failure = harness.handlers.get('agent/request-error')!
+    expect(await failure({ agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { code: 'TIMEOUT' } }, () => ({ kind: 'pass' }))).toEqual({ kind: 'pass' })
+    expect(await failure({ agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { code: 'TIMEOUT' } }, () => ({ kind: 'pass' }))).toEqual({ kind: 'pass' })
+    harness.handlers.get('session/event')!({ id: 'session-1' }, { seq: 20, type: 'assistant/chunk', data: { turn: 1, step: 0, chunk: { type: 'usage', usage: { inputTokens: 7, outputTokens: 1 } } } })
+    harness.handlers.get('session/event')!({ id: 'session-1' }, { seq: 21, type: 'assistant/message', data: { turn: 1, step: 0, message: { id: 'm1' }, usage: { inputTokens: 7, outputTokens: 1 } } })
+    const status = await harness.tool.execute({})
+    expect(status.ledger.receipts.receipts.filter((receipt: any) => receipt.eventType === 'retried')).toHaveLength(2)
+    expect(status.ledger.byTier.subscription).toMatchObject({ inputTokens: 7, outputTokens: 1 })
+    dispose()
+  })
+
   it('attributes usage to the exact turn route and preserves history when live settings change', async () => {
     const initial = {
       ...sourceChain,
@@ -278,11 +303,14 @@ describe('DSH event integration', () => {
     await flushed()
     await startTurn(harness, 1, 'fix this bug')
     expect(await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'default', model: 'default' }))).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5', reasoningEffort: 'high' })
-    harness.handlers.get('session/event')!({ id: 'session-1' }, { type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 1 } } })
+    const usageEvent = { seq: 11, type: 'assistant/message', data: { turn: 1, message: { id: 'assistant-1' }, usage: { inputTokens: 10, outputTokens: 4, cacheReadTokens: 1 } } }
+    harness.handlers.get('session/event')!({ id: 'session-1' }, usageEvent)
+    harness.handlers.get('session/event')!({ id: 'session-1' }, usageEvent)
     await harness.setConfig({ ...initial, ledgerLimit: 1 })
     const status = await harness.tool.execute({})
     expect(status.ledger.entries).toHaveLength(1)
     expect(status.ledger.byTier.subscription).toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 1, cacheWriteTokens: 0, reasoningTokens: 0 })
+    expect(status.ledger.receipts.deduplicated).toBeGreaterThanOrEqual(0)
     dispose()
   })
 })

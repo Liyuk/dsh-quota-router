@@ -4,11 +4,13 @@
 
 A policy-only multi-source model router for DeepSeek Harness.
 
+**v1.0.0** makes the routing contract explicit: choose the right DSH-native model source for each task, recover from infrastructure failures in a bounded and explainable way, and measure route usage without claiming unproven token savings.
+
 ```bash
 npm install @liyuk/dsh-quota-router
 ```
 
-📖 **[项目详解（架构图 / 原理 / 效果 / 收益）→ docs/PROJECT.md](./docs/PROJECT.md)**
+📖 **[项目详解（能力 / 边界 / 收益）→ docs/PROJECT.md](./docs/PROJECT.md)** · **[工程设计与算法文章 → docs/blog-quota-router-engineering.md](./docs/blog-quota-router-engineering.md)**
 
 It routes a user message to a named task profile, then selects the first healthy, auto-eligible source on that profile's candidate chain. The chain is built from a **global source priority list** (`sources`) combined with a **per-task model mapping** (`profiles[].modelBySource`) — two orthogonal dimensions. This is designed for a "cost-source 薅羊毛" workflow across mixed **free / subscription / unlimited / low-price / manual emergency** model sources.
 
@@ -32,7 +34,7 @@ Both rules have the same primary route, so a fallback inferred only from the cur
 - Context compaction is configured and triggered independently by DSH; this plugin never rewrites session history.
 - If all candidates are exhausted, the original failure path remains intact.
 
-See [`docs/configuration.md`](./docs/configuration.md) for every editable policy field, [`docs/strategy.md`](./docs/strategy.md) for multi-source/task-decomposition recommendations, [`docs/task-aware-routing-plan.md`](./docs/task-aware-routing-plan.md) for the proposed task-class/model-policy/subtask-lease evolution, and [`examples/quota-router.example.yaml`](./examples/quota-router.example.yaml) for a safe starting configuration. The task-aware plan narrows quota-router to model selection for already-split subtasks; it does not add a Planner, context compaction, or cross-Harness orchestration. [`REQUIREMENTS.md`](./REQUIREMENTS.md) is the implementation and state-machine reference.
+See [`docs/configuration.md`](./docs/configuration.md) for every editable policy field, [`docs/strategy.md`](./docs/strategy.md) for multi-source/task-decomposition recommendations, [`docs/task-aware-routing-plan.md`](./docs/task-aware-routing-plan.md) for the task-aware API, and [`examples/quota-router.example.yaml`](./examples/quota-router.example.yaml) for a safe starting configuration. The task-aware layer narrows quota-router to model selection for already-split subtasks; it does not add a Planner, tool lazy-loading, context compaction, or cross-Harness orchestration. [`REQUIREMENTS.md`](./REQUIREMENTS.md) is the implementation and state-machine reference.
 
 ## Settings page
 
@@ -54,4 +56,4 @@ pnpm run check
 pnpm run build
 ```
 
-Published on npm as [`@liyuk/dsh-quota-router`](https://www.npmjs.com/package/@liyuk/dsh-quota-router); source lives at [Liyuk/dsh-quota-router](https://github.com/Liyuk/dsh-quota-router).
+Published on npm as [`@liyuk/dsh-quota-router`](https://www.npmjs.com/package/@liyuk/dsh-quota-router); source lives at [Liyuk/dsh-quota-router](https://github.com/Liyuk/dsh-quota-router). See [`docs/RELEASE-1.0.0.md`](./docs/RELEASE-1.0.0.md) for the community-facing update.

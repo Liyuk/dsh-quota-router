@@ -2,8 +2,11 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import { loadLocalCatalog, type LocalCatalog } from './catalog'
+import { createSessionReceiptStore } from './receipt-store'
+import { RouteReceiptView } from './RouteReceiptView'
 import { QuotaRouterSettings, type SettingsCatalog } from './Settings'
 
 export const name = '@liyuk/dsh-quota-router/client'
@@ -45,4 +48,12 @@ export function apply(ctx: ClientContext): void {
     label: 'Quota Router',
     inject: () => ({ catalog: view() }),
   }, QuotaRouterSettings))
+
+  ctx.slots.inject('conversation.view', () => ctx.slots.register({
+    name: 'conversation.view',
+    id: 'quota-router-receipt',
+    order: 20,
+    label: 'Route Receipt',
+    inject: (sessionId: string) => ({ store: createSessionReceiptStore(sessionId) }),
+  }, RouteReceiptView))
 }
