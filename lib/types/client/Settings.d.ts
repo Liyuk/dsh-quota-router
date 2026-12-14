@@ -1,3 +1,4 @@
+import { type JSX } from 'react';
 import { type LocalCatalog } from './catalog';
 export type SourceTier = 'free' | 'subscription' | 'unlimited' | 'quota' | 'payg' | 'paid' | 'manual' | 'emergency';
 export declare const SOURCE_TIERS: SourceTier[];

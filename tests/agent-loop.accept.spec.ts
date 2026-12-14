@@ -2,8 +2,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
 import { LlmAdapter, LlmError, LlmRuntime, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
-import Settings, { type SettingsNamespace } from '@deepseek-ai/dsh-settings'
+import { SessionId, SessionLogOffset, type SessionHeader } from '@deepseek-ai/dsh-session'
+import { ArraySessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -14,10 +15,18 @@ const contexts: Context[] = []
 
 afterEach(async () => { await Promise.all(contexts.splice(0).map((ctx) => ctx.fiber.dispose())) })
 
-class MemorySettings extends Settings {
-  readonly writable = true
-  protected override load(): Promise<Record<string, unknown>> { return Promise.resolve({}) }
-  protected override persist(_namespace: SettingsNamespace, _section: Record<string, unknown>): Promise<void> { return Promise.resolve() }
+class MemorySessionData extends SessionDataService {
+  private readonly store = new Map<string, ArraySessionData>()
+  protected override createData(header: SessionHeader): Promise<ArraySessionData> {
+    const data = new ArraySessionData({ header, inheritedEventCount: SessionLogOffset(0), events: [] } as any, this)
+    this.store.set(String(header.id), data)
+    return Promise.resolve(data)
+  }
+  override open(id: SessionId): Promise<any> {
+    const data = this.store.get(String(id))
+    if (data === undefined) return Promise.reject(new Error(`session ${String(id)} not found`))
+    return Promise.resolve(data)
+  }
 }
 
 class FakeAdapter extends LlmAdapter {
@@ -38,19 +47,52 @@ class FakeAdapter extends LlmAdapter {
 async function run(profile: 'coding' | 'hard-coding'): Promise<{ primary: FakeAdapter; luna: FakeAdapter; terra: FakeAdapter; events: any[] }> {
   const ctx = new Context()
   contexts.push(ctx)
-  await ctx.plugin(MemorySettings)
-  const llm = new LlmRuntime(ctx)
-  new SessionStore(ctx)
-  new AgentRegistry(ctx)
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
-  new ToolRuntime(ctx, { mode: 'native' })
+  ctx.provide('settings')
+  ctx.set('settings', { writable: true, describe: () => [], configure: () => () => {} } as any)
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionData)
+  ctx.provide('sessionProjections', {
+    register: async (def: any) => {
+      const states = new WeakMap<object, any>()
+      const read = (session: any) => {
+        if (!states.has(session)) {
+          let state = def.init()
+          for (const event of session.events ?? []) state = def.apply(state, event)
+          states.set(session, state)
+        }
+        return states.get(session)
+      }
+      const off = ctx.on('session/event', (session: any, event: any) => {
+        states.set(session, def.apply(read(session), event))
+      })
+      return {
+        stateOf: (session: any) => read(session),
+        readerFor: (session: any) => () => read(session),
+        dispose: off,
+      }
+    },
+  }, undefined as any)
+  await ctx.plugin(AgentRegistry)
+  await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  await ctx.plugin(ToolRuntime)
+  ctx.tools.setRoot({ include: () => () => {}, get: () => undefined, getAll: () => [] } as any)
+  const llm = ctx.llm
   const primary = new FakeAdapter(true)
   const luna = new FakeAdapter(false)
   const terra = new FakeAdapter(false)
   llm.registerAdapter(['fake-primary'], primary)
   llm.registerAdapter(['fake-luna'], luna)
   llm.registerAdapter(['fake-terra'], terra)
-  const dispose = apply(ctx, {
+  let dispose = () => {}
+  await ctx.plugin({
+    name: '@liyuk/dsh-quota-router',
+    inject: ['settings', 'llm', 'agents', 'tools'],
+    apply: (pluginCtx, cfg) => {
+      dispose = apply(pluginCtx, cfg)
+      return dispose
+    },
+  }, {
     sources: [
       { id: 'primary', provider: 'fake-primary', tier: 'subscription', priority: 1 },
       { id: 'luna', provider: 'fake-luna', tier: 'unlimited', priority: 2 },
@@ -62,12 +104,19 @@ async function run(profile: 'coding' | 'hard-coding'): Promise<{ primary: FakeAd
       { id: 'coding', keywords: ['bug'], modelBySource: { primary: 'mimo', luna: 'luna', paid: 'paid' } },
     ],
   })
-  const loop = new AgentLoop(ctx, { agents: [] })
-  const agent = loop.create(SessionId(`accept-${profile}`), { provider: 'fake-primary', model: 'mimo' })
-  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: profile === 'coding' ? 'fix bug' : 'diagnose deadlock' }] }))
-  await agent.whenIdle()
+  await ctx.plugin(AgentLoop, { maxParallelToolCalls: 4 })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const handle = await ctx.agents.create({
+    sessionId: SessionId(`accept-${profile}`),
+    agentOptions: { provider: 'fake-primary', model: 'mimo' },
+  })
+  handle.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: profile === 'coding' ? 'fix bug' : 'diagnose deadlock' }] }))
+  await handle.agent.whenIdle()
+  handle.agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: profile === 'coding' ? 'retry bug' : 'retry deadlock' }] }))
+  await handle.agent.whenIdle()
+  const events = [...await handle.agent.session.readEvents()]
   dispose()
-  return { primary, luna, terra, events: [...agent.session.events] }
+  return { primary, luna, terra, events }
 }
 
 describe.skipIf(!enabled)('real AgentLoop fallback acceptance', () => {

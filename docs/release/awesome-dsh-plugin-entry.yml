@@ -1,0 +1,16 @@
+name: "@liyuk/dsh-quota-router"
+repo: Liyuk/dsh-quota-router
+npm: "@liyuk/dsh-quota-router"
+category: workflow
+version: 2.0.0
+description: "Policy-only multi-source model router for DeepSeek Harness with task profiles, peak-hour scheduling, prompt cache affinity, and daily token budgets. 面向 DeepSeek Harness 的策略层多源模型路由器，支持任务画像、峰谷避险调度、会话缓存亲和与每日 Token 预算控制。"
+engines:
+  dsh: ">=0.2.3-alpha.2 <0.4.0"
+tags:
+  - model-routing
+  - quota-router
+  - failover
+  - peak-hours
+  - budget
+  - cache-affinity
+  - cost-control

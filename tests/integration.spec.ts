@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index.ts'
 
 type Handler = (...args: any[]) => any
@@ -99,7 +99,11 @@ describe('DSH event integration', () => {
     expect(await harness.handlers.get('agent/request')!({ agent: harness.agent, turn: 1 }, async () => ({ provider: 'wrong', model: 'wrong' }))).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
 
     const retry = await harness.handlers.get('agent/request-error')!({
-      agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { code: 'QUOTA' },
+      agent: harness.agent, turn: 1, provider: 'opencode-go', failure: {
+        code: 'INVALID_REQUEST',
+        status: 400,
+        message: 'Error from provider (Console Go): No allowed providers are available for the selected model. provider.only permits only tencent.',
+      },
     }, () => ({ kind: 'pass' }))
     expect(retry).toEqual({ kind: 'retry' })
     expect(harness.requestConfig).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-terra' })
@@ -151,8 +155,7 @@ describe('DSH event integration', () => {
     const dispose = apply(harness.ctx, {})
     await flushed()
     await startTurn(harness, 1, 'fix this bug')
-    expect(subagentHandlers.has('system-prompt/assemble')).toBe(true)
-    expect(subagentHandlers.has('agent/request')).toBe(true)
+    expect(subagentHandlers.has('agent/pre-step')).toBe(true)
     dispose()
   })
 
@@ -312,5 +315,105 @@ describe('DSH event integration', () => {
     expect(status.ledger.byTier.subscription).toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 1, cacheWriteTokens: 0, reasoningTokens: 0 })
     expect(status.ledger.receipts.deduplicated).toBeGreaterThanOrEqual(0)
     dispose()
+  })
+
+  describe('prompt cache affinity & peak-hour schedule integration', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('reuses sticky route across turns on the same session and switches when sticky candidate enters cooldown', async () => {
+      const harness = createHarness({
+        ...sourceChain,
+        sessionCacheAffinity: true,
+        transientFailureThreshold: 1,
+        cooldownMs: 60_000,
+        profiles: [
+          { id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } },
+        ],
+      })
+      const dispose = apply(harness.ctx, {})
+      await flushed()
+
+      // Turn 1: starts on opencode-go, fails with stable QUOTA -> falls back to token-share
+      await startTurn(harness, 1, 'fix this bug')
+      expect(harness.requestConfig).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
+      expect(await harness.handlers.get('agent/request-error')!({
+        agent: harness.agent, turn: 1, provider: 'opencode-go', failure: { code: 'QUOTA' },
+      }, () => undefined)).toEqual({ kind: 'retry' })
+      expect(harness.requestConfig).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-luna' })
+
+      const statusMid = await harness.tool.execute({})
+      expect(statusMid.stickyRoutes).toBe(1)
+
+      // Turn 2 on same session: reuses sticky token-share directly
+      await startTurn(harness, 2, 'fix another bug')
+      expect(harness.requestConfig).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-luna' })
+
+      // Turn 2: token-share hits transient 429 -> enters cooldown
+      await harness.handlers.get('agent/request-error')!({
+        agent: harness.agent, turn: 2, provider: 'token-share', failure: { status: 429 },
+      }, () => ({ kind: 'pass' }))
+
+      // Turn 3: sticky candidate token-share is cooling down -> switches back to opencode-go
+      await startTurn(harness, 3, 'fix third bug')
+      expect(harness.requestConfig).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
+      dispose()
+    })
+
+    it('deprioritizes peak sources, switches when sticky source enters peak-block, and reports activePeakSources', async () => {
+      vi.useFakeTimers()
+      // Start off-peak: Mon 20:00 CST
+      vi.setSystemTime(Date.parse('2025-05-12T20:00:00+08:00'))
+
+      const harness = createHarness({
+        sources: [
+          {
+            id: 'opencode-go',
+            provider: 'opencode-go',
+            tier: 'subscription',
+            priority: 1,
+            schedule: { preset: 'cn-deepseek-peak', action: 'block' },
+          },
+          {
+            id: 'token-share',
+            provider: 'token-share',
+            tier: 'unlimited',
+            priority: 2,
+          },
+        ],
+        profiles: [
+          {
+            id: 'coding',
+            sticky: true,
+            keywords: ['bug'],
+            modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' },
+          },
+        ],
+      })
+      const dispose = apply(harness.ctx, {})
+      await vi.advanceTimersByTimeAsync(20)
+
+      // Turn 1 off-peak: opencode-go is selected and becomes sticky
+      await startTurn(harness, 1, 'fix this bug')
+      expect(harness.requestConfig).toMatchObject({ provider: 'opencode-go', model: 'mimo-v2.5' })
+
+      const offPeakStatus = await harness.tool.execute({})
+      expect(offPeakStatus.stickyRoutes).toBe(1)
+      expect(offPeakStatus.activePeakSources).toEqual([
+        { sourceId: 'opencode-go', provider: 'opencode-go', action: 'block', inPeak: false },
+      ])
+
+      // Advance to Tue 10:00 CST (peak) -> sticky opencode-go is now peak-blocked -> switches to token-share
+      vi.setSystemTime(Date.parse('2025-05-13T10:00:00+08:00'))
+      await startTurn(harness, 2, 'fix another bug')
+      expect(harness.requestConfig).toMatchObject({ provider: 'token-share', model: 'gpt-5.6-luna' })
+
+      const peakStatus = await harness.tool.execute({})
+      expect(peakStatus.activePeakSources).toEqual([
+        { sourceId: 'opencode-go', provider: 'opencode-go', action: 'block', inPeak: true },
+      ])
+      dispose()
+    })
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type CSSProperties, type ButtonHTMLAttributes } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type CSSProperties, type ButtonHTMLAttributes, type JSX } from 'react'
 import { groupFor, modelFor, type LocalCatalog } from './catalog'
 import { installQuotaRouterStyles } from './SettingsStyles'
 

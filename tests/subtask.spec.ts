@@ -184,6 +184,23 @@ describe('SubtaskRouter retry/fallback state machine', () => {
     expect(r.stats().fallback_recovery_count).toBe(1)
   })
 
+  it('falls back on the known provider-routing exhaustion without broadening invalid requests', () => {
+    const r = router()
+    const routed = r.route(request())
+    if (!routed.ok) throw new Error('route failed')
+    const fallback = r.reportFailure(routed.lease.leaseId, {
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: 'No allowed providers are available for the selected model; provider.only permits only tencent.',
+    })
+    expect(fallback.action).toBe('fallback')
+    expect(fallback.action === 'fallback' && fallback.lease.selectedModel).toBe('token-share/gpt-5.6-luna')
+
+    const second = r.route(request({ taskId: 'task-2', subtaskId: 'subtask-2' }))
+    if (!second.ok) throw new Error('route failed')
+    expect(r.reportFailure(second.lease.leaseId, { code: 'INVALID_REQUEST', status: 400 }).action).toBe('ignored')
+  })
+
   it('promotes repeated transient failures to fallback at the threshold', () => {
     const r = router({ transientFailureThreshold: 2 })
     const routed = r.route(request())

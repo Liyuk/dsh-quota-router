@@ -154,6 +154,9 @@ describe('quota source-chain routing (sources + modelBySource)', () => {
     expect(classifyFailure({ code: 'TIMEOUT' })).toBe('transient')
     expect(classifyFailure({ status: 429 })).toBe('transient')
     expect(classifyFailure({ status: 502 })).toBe('transient')
+    expect(classifyFailure({ code: 'INVALID_REQUEST', status: 400, message: 'Error from provider (Console Go): No allowed providers are available for the selected model. provider.only permits only tencent.' })).toBe('stable')
+    expect(classifyFailure({ code: 'INVALID_REQUEST', status: 400 })).toBe('other')
+    expect(classifyFailure({ code: 'INVALID_REQUEST', status: 400, message: 'No allowed models are available for this request' })).toBe('other')
     expect(classifyFailure({ code: 'CONTEXT_WINDOW_EXCEEDED' })).toBe('other')
   })
 

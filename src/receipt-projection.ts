@@ -27,7 +27,7 @@ function statusFor(events: readonly RouteReceipt[]): SessionReceiptStatus {
   const last = events.at(-1)?.eventType
   if (last === 'completed') return 'completed'
   if (last === 'failed') return 'failed'
-  if (last === 'fallback') return 'fallback'
+  if (last === 'fallback' || last === 'escalated') return 'fallback'
   if (last === 'selected' || last === 'retried' || last === 'cooldown') return 'active'
   return 'unknown'
 }
@@ -69,6 +69,7 @@ export function projectSessionReceipt(input: ProjectionInput): SessionReceiptSna
     retries: receipts.filter((receipt) => receipt.eventType === 'retried').length,
     fallbacks: receipts.filter((receipt) => receipt.eventType === 'fallback').length,
     cooldowns: receipts.filter((receipt) => receipt.eventType === 'cooldown').length,
+    escalations: receipts.filter((receipt) => receipt.eventType === 'escalated').length,
     completed: receipts.filter((receipt) => receipt.eventType === 'completed').length,
     failed: receipts.filter((receipt) => receipt.eventType === 'failed').length,
   }

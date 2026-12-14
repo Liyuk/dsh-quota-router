@@ -1,16 +1,32 @@
 # dsh-quota-router
 
 [![npm](https://img.shields.io/npm/v/%40liyuk%2Fdsh-quota-router)](https://www.npmjs.com/package/@liyuk/dsh-quota-router)
+[![GitHub Release](https://img.shields.io/github/v/release/Liyuk/dsh-quota-router)](https://github.com/Liyuk/dsh-quota-router/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![DSH Compatibility](https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.2%20%3C0.4.0-blueviolet)](./package.json)
 
 A policy-only multi-source model router for DeepSeek Harness.
 
-**v1.0.0** makes the routing contract explicit: choose the right DSH-native model source for each task, recover from infrastructure failures in a bounded and explainable way, and measure route usage without claiming unproven token savings.
+**v2.0.0** upgrades the policy-only router for DSH `v0.2.3+ / v0.3.0` & React 19, adding peak-hour scheduling, session prompt-cache affinity, daily token budgets, and a bundled setup skill.
 
 ```bash
-npm install @liyuk/dsh-quota-router
+dsh plugin add @liyuk/dsh-quota-router
 ```
 
-📖 **[项目详解（能力 / 边界 / 收益）→ docs/PROJECT.md](./docs/PROJECT.md)** · **[工程设计与算法文章 → docs/blog-quota-router-engineering.md](./docs/blog-quota-router-engineering.md)**
+📖 **[Provider Pool Cookbook → docs/provider-pool-cookbook.md](./docs/provider-pool-cookbook.md)** · **[Configuration Reference → docs/configuration.md](./docs/configuration.md)** · **[CHANGELOG](./CHANGELOG.md)** · **[项目详解 → docs/PROJECT.md](./docs/PROJECT.md)** · **[工程设计与算法文章 → docs/blog-quota-router-engineering.md](./docs/blog-quota-router-engineering.md)**
+
+## What's new in v2.0.0
+
+- **DSH `v0.2.3+ / v0.3.0` & React 19 compatibility**: Updated peer dependencies, Web Settings UI bundle, and Cordis/DSH lifecycle integration.
+- **Bundled one-click setup skill (`configure-quota-router`)**: Guided skill that inspects your configured DSH providers, classifies cost tiers, and drafts a safe routing policy.
+- **Peak-hour / time-window scheduling (`sources[].schedule`)**: Built-in `cn-deepseek-peak` preset (Mon–Fri `09:00–12:00` & `14:00–18:00` `Asia/Shanghai`) plus custom time windows, `holidays` / `workdays` overrides, and `deprioritize` vs `block` actions.
+- **Prompt cache affinity (`sessionCacheAffinity` / `profiles[].sticky`)**: Pins a session+profile to its healthy route across turns to preserve KV/prompt cache hit rates, falling forward automatically on failure, cooldown, schedule block, or budget exhaustion.
+- **Daily token budget (`dailyTokenBudget`)**: Per-source or per-tier daily token caps with `budgetAction` (`block` or `warn`), `budgetTimezone` rollover, and optional JSONL persistence (`persistence.path`).
+- **Vertical capability escalation (`escalateTo`, `escalateAfterFailures`, `escalateKeywords`)**: Automatically escalate a profile to a higher-capability profile on repeated/exhausted failures or matching escalation keywords.
+- **`Retry-After`-aware adaptive cooldowns**: Honors upstream `Retry-After` / `retryAfterMs` hints (clamped to 5s–10m) when opening transient failure cooldowns.
+- **Optional switch notice (`notifyOnSwitch`)**: Logs and emits a switch notice when routing falls back, enters cooldown, or escalates.
+
+See [`docs/configuration.md`](./docs/configuration.md) for all policy fields and [`docs/provider-pool-cookbook.md`](./docs/provider-pool-cookbook.md) for multi-pool setups.
 
 It routes a user message to a named task profile, then selects the first healthy, auto-eligible source on that profile's candidate chain. The chain is built from a **global source priority list** (`sources`) combined with a **per-task model mapping** (`profiles[].modelBySource`) — two orthogonal dimensions. This is designed for a "cost-source 薅羊毛" workflow across mixed **free / subscription / unlimited / low-price / manual emergency** model sources.
 
@@ -34,7 +50,7 @@ Both rules have the same primary route, so a fallback inferred only from the cur
 - Context compaction is configured and triggered independently by DSH; this plugin never rewrites session history.
 - If all candidates are exhausted, the original failure path remains intact.
 
-See [`docs/configuration.md`](./docs/configuration.md) for every editable policy field, [`docs/strategy.md`](./docs/strategy.md) for multi-source/task-decomposition recommendations, [`docs/task-aware-routing-plan.md`](./docs/task-aware-routing-plan.md) for the task-aware API, and [`examples/quota-router.example.yaml`](./examples/quota-router.example.yaml) for a safe starting configuration. The task-aware layer narrows quota-router to model selection for already-split subtasks; it does not add a Planner, tool lazy-loading, context compaction, or cross-Harness orchestration. [`REQUIREMENTS.md`](./REQUIREMENTS.md) is the implementation and state-machine reference.
+See [`docs/configuration.md`](./docs/configuration.md) for every editable policy field, [`docs/provider-pool-cookbook.md`](./docs/provider-pool-cookbook.md) for combining provider pools with peak-hour & budget policies, [`docs/strategy.md`](./docs/strategy.md) for multi-source/task-decomposition recommendations, [`docs/task-aware-routing-plan.md`](./docs/task-aware-routing-plan.md) for the task-aware API, and [`examples/quota-router.example.yaml`](./examples/quota-router.example.yaml) for a safe starting configuration. The task-aware layer narrows quota-router to model selection for already-split subtasks; it does not add a Planner, tool lazy-loading, context compaction, or cross-Harness orchestration. [`REQUIREMENTS.md`](./REQUIREMENTS.md) is the implementation and state-machine reference.
 
 ## Settings page
 

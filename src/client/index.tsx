@@ -1,19 +1,17 @@
-import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import { loadLocalCatalog, type LocalCatalog } from './catalog'
 import { createSessionReceiptStore } from './receipt-store'
 import { RouteReceiptView } from './RouteReceiptView'
 import { QuotaRouterSettings, type SettingsCatalog } from './Settings'
 
 export const name = '@liyuk/dsh-quota-router/client'
-export const inject = ['slots', 'connection', 'remote']
+export const inject = ['slots', 'remote']
 
 export function apply(ctx: ClientContext): void {
-  const connection = ctx.get('connection') as ConnectionHandle
   let generation = 0
   let state: { catalog?: LocalCatalog; error?: string } = {}
   const listeners = new Set<() => void>()
@@ -21,7 +19,7 @@ export function apply(ctx: ClientContext): void {
   const refresh = async (): Promise<void> => {
     const current = ++generation
     try {
-      const next = await loadLocalCatalog(connection)
+      const next = await loadLocalCatalog(ctx.remote)
       if (current !== generation) return
       state = { catalog: next }
     } catch (error) {

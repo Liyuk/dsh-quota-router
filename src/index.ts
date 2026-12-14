@@ -1,16 +1,18 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { settingsNamespace } from '@deepseek-ai/dsh-settings'
-import { installModelSelection, type Agent, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
+import { installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import { canonicalHeader } from '@deepseek-ai/dsh-session'
 import { resolveTarget, type NativeLlm } from './catalog.ts'
+import { BudgetTracker } from './budget.ts'
 import { Config, resolveConfig } from './config.ts'
 import { Ledger } from './ledger.ts'
 import { createFingerprint, createRouteFingerprint, type FingerprintValue } from './fingerprint.ts'
-import { classifyFailure, initialDecision, matchProfile, nextDecision, routeKey } from './router.ts'
+import { classifyFailure, initialDecision, matchProfile, nextDecision, resolveCooldownMs, routeKey } from './router.ts'
+import { effectiveCandidateOrder, isInPeakWindow, isScheduleBlocked } from './schedule.ts'
 import { QUOTA_ROUTER_NAMESPACE } from './shared.ts'
+import { registerBundledSkill } from './skill.ts'
 import { installQuotaRouterWeb } from './web.ts'
-import type { DecisionReason, QuotaRouterConfig, ResolvedCandidate, ResolvedProfile, RouteDecision, RouteReceiptType, RouteTarget, SourceTier } from './types.ts'
+import type { DecisionReason, FailureInfo, QuotaRouterConfig, ResolvedCandidate, ResolvedProfile, ResolvedQuotaRouterConfig, RouteDecision, RouteReceiptType, RouteTarget, SourceTier } from './types.ts'
 
 const VALIDATION_TIMEOUT_MS = 10_000
 
@@ -47,10 +49,13 @@ async function awaitAbortable<T>(promise: Promise<T>, signal?: AbortSignal): Pro
 }
 
 export const name = '@liyuk/dsh-quota-router'
-export const QUOTA_ROUTER_SETTINGS_NAMESPACE = settingsNamespace(QUOTA_ROUTER_NAMESPACE)
+export const QUOTA_ROUTER_SETTINGS_NAMESPACE = QUOTA_ROUTER_NAMESPACE as SettingsNamespace
 export { Config, resolveConfig }
+export { BudgetTracker } from './budget.ts'
+export type { BudgetCheckResult, BudgetSnapshot, BudgetTrackerOptions } from './budget.ts'
 export { createFingerprint, createRouteFingerprint, stableStringify } from './fingerprint.ts'
 export type { FingerprintValue, RouteFingerprintSnapshot } from './fingerprint.ts'
+export { effectiveCandidateOrder, effectiveCandidatePriority, isInPeakWindow, isScheduleBlocked } from './schedule.ts'
 export { resolveModelPolicies, SubtaskRouter } from './subtask.ts'
 export type {
   CapabilityTier,
@@ -75,6 +80,7 @@ export type {
   UncertaintyPolicy,
 } from './subtask.ts'
 export type {
+  BudgetAction,
   CooldownEntry,
   ContextObservationStatus,
   DecisionReason,
@@ -82,6 +88,7 @@ export type {
   FailureKind,
   LedgerEntry,
   ModelRouteConfig,
+  PersistenceConfig,
   ProfileConfig,
   QuotaRouterConfig,
   ResolvedCandidate,
@@ -93,10 +100,14 @@ export type {
   RouteReceiptSnapshot,
   RouteReceiptType,
   RouteTarget,
+  ScheduleAction,
+  SchedulePreset,
+  ScheduleWindowConfig,
   SessionReceiptSnapshot,
   SessionReceiptStatus,
   SessionReceiptTurn,
   SourceConfig,
+  SourceScheduleConfig,
   SourceTier,
   UsageTotals,
 } from './types.ts'
@@ -108,6 +119,8 @@ interface RuntimeDecision {
   decision: RouteDecision
   profile: ResolvedProfile
   generation: number
+  failures?: number
+  escalatedFrom?: Set<string>
 }
 
 interface AgentRuntime {
@@ -139,16 +152,19 @@ function turnKey(turn: TurnId): string {
 }
 
 function applySelection(agent: RuntimeAgent, target: RouteTarget): void {
-  const current = agent.session.requestHeader()?.config
+  const selection = {
+    provider: target.provider,
+    model: target.model,
+    ...(target.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(target.reasoningEffort) }),
+  }
+  const current = agent.model?.current?.() ?? agent.session.requestHeader()?.config
   if (current !== undefined && equal({ provider: current.provider, model: current.model, ...(current.reasoningEffort === undefined ? {} : { reasoningEffort: String(current.reasoningEffort) }) }, target)) return
+  if (agent.model?.select !== undefined) {
+    agent.model.select(selection)
+    return
+  }
   agent.session.append('request/header', {
-    header: canonicalHeader({
-      config: {
-        provider: target.provider,
-        model: target.model,
-        ...(target.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(target.reasoningEffort) }),
-      },
-    }),
+    header: { config: selection },
     reason: 'change',
   })
 }
@@ -158,16 +174,30 @@ function applySelection(agent: RuntimeAgent, target: RouteTarget): void {
  * provider/credential/retry adapter; it only chooses among DSH-native routes.
  */
 export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => void {
-  const settings = ctx.settings.register(QUOTA_ROUTER_SETTINGS_NAMESPACE, Config, {
+  const anySettings = ctx.settings as unknown as {
+    register?: (ns: unknown, schema: unknown, options: { base: QuotaRouterConfig; applies: 'live'; validate: (value: QuotaRouterConfig) => void }) => { get?: () => QuotaRouterConfig; watch?: (cb: (next: QuotaRouterConfig) => void) => () => void }
+    configure?: (presentation: { auto?: boolean }) => () => void
+    describe(): Array<{ ns: unknown; value?: QuotaRouterConfig; user?: QuotaRouterConfig }>
+  }
+  const settings = anySettings.register?.(QUOTA_ROUTER_SETTINGS_NAMESPACE, Config, {
     base: rawConfig,
     applies: 'live',
-    validate: (value) => { resolveConfig(value) },
+    validate: (value: QuotaRouterConfig) => { resolveConfig(value) },
   })
+  let disposeSettingsUi: (() => void) | undefined
+  if (anySettings.configure !== undefined) {
+    try {
+      disposeSettingsUi = anySettings.configure({ auto: false })
+    } catch {
+      // Another instance or test harness may have already configured presentation.
+    }
+  }
   installQuotaRouterWeb(ctx, (sessionId) => ledger.snapshotForSession(sessionId))
+  const disposeBundledSkill = registerBundledSkill(ctx)
   const readSettings = (): QuotaRouterConfig => {
-    const scope = settings as unknown as { get?: () => QuotaRouterConfig }
-    if (scope.get !== undefined) return scope.get()
-    const descriptor = ctx.settings.describe().find((entry: { ns: unknown }) => entry.ns === QUOTA_ROUTER_SETTINGS_NAMESPACE) as { value?: QuotaRouterConfig; user?: QuotaRouterConfig } | undefined
+    const scope = settings as unknown as { get?: () => QuotaRouterConfig } | undefined
+    if (scope?.get !== undefined) return scope.get()
+    const descriptor = ctx.settings.describe().find((entry: { ns: unknown }) => String(entry.ns) === QUOTA_ROUTER_NAMESPACE) as { value?: QuotaRouterConfig; user?: QuotaRouterConfig } | undefined
     return descriptor?.value ?? descriptor?.user ?? rawConfig
   }
   let activeConfig = resolveConfig(readSettings())
@@ -176,9 +206,21 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
   const cooldowns = new Map<string, number>()
   const transientFailures = new Map<string, number>()
   const validated = new Map<string, RouteTarget>()
-  const usageRoutes = new Map<string, Map<string, SourceTier>>()
+  const stickyRoutes = new Map<string, string>()
+  const usageRoutes = new Map<string, Map<string, { sourceId: string; tier: SourceTier }>>()
   const usageSteps = new Set<string>()
   let ledger = new Ledger(activeConfig.ledgerLimit)
+  const createBudgetTracker = (config: ResolvedQuotaRouterConfig): BudgetTracker => new BudgetTracker({
+    limits: config.dailyTokenBudget,
+    action: config.budgetAction,
+    timezone: config.budgetTimezone,
+    persistencePath: config.persistence?.path,
+    onError: (error) => {
+      ctx.logger.warn('[dsh-quota-router] budget persistence error: %s', error instanceof Error ? error.message : String(error))
+    },
+  })
+  let budgetTracker = createBudgetTracker(activeConfig)
+  void budgetTracker.hydrate()
   let validationEpoch = 0
   let validationAbort = new AbortController()
   let validatedGeneration = -1
@@ -186,9 +228,21 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
   const selections = new WeakMap<object, () => void>()
   const selectionDisposers = new Set<() => void>()
 
-  const rememberUsage = (sessionId: string, turn: string, tier: SourceTier): void => {
-    const routeMap = usageRoutes.get(sessionId) ?? new Map<string, SourceTier>()
-    routeMap.set(turn, tier)
+  const STICKY_LIMIT = 256
+  const isStickyEnabled = (profile: ResolvedProfile): boolean => profile.sticky ?? activeConfig.sessionCacheAffinity
+  const setStickyRoute = (key: string, sourceId: string): void => {
+    stickyRoutes.delete(key)
+    stickyRoutes.set(key, sourceId)
+    while (stickyRoutes.size > STICKY_LIMIT) {
+      const oldest = stickyRoutes.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      stickyRoutes.delete(oldest)
+    }
+  }
+
+  const rememberUsage = (sessionId: string, turn: string, sourceId: string, tier: SourceTier): void => {
+    const routeMap = usageRoutes.get(sessionId) ?? new Map<string, { sourceId: string; tier: SourceTier }>()
+    routeMap.set(turn, { sourceId, tier })
     while (routeMap.size > 64) {
       const oldest = routeMap.keys().next().value as string | undefined
       if (oldest === undefined) break
@@ -271,17 +325,23 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
     const until = cooldowns.get(route) ?? 0
     return until > Date.now()
   }
+  const isBudgetBlocked = (candidate: ResolvedCandidate, now: number): boolean => {
+    const status = budgetTracker.check(candidate, now)
+    if (!status.exceeded) return false
+    if (activeConfig.budgetAction === 'warn') {
+      ctx.logger.warn(
+        '[dsh-quota-router] daily token budget exceeded for key=%s (%s/%s tokens), allowing due to budgetAction=warn',
+        status.key ?? candidate.sourceId,
+        status.used ?? 0,
+        status.limit ?? 0,
+      )
+      return false
+    }
+    return true
+  }
   const ensureSubagentSelection = (agent: RuntimeAgent): void => {
     if (agent.session.header.origin !== 'subagent' || selections.has(agent)) return
-    const selection: ModelSelectionRef = {
-      get current() {
-        const logged = agent.session.requestHeader()?.config
-        if (logged === undefined) return undefined
-        return { provider: logged.provider, model: logged.model, ...(logged.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(String(logged.reasoningEffort)) }) }
-      },
-      assembled: undefined,
-    }
-    const disposeInstalled = installModelSelection(agent.ctx, selection)
+    const disposeInstalled = installModelSelection(agent.ctx)
     const dispose = (): void => { disposeInstalled(); selectionDisposers.delete(dispose) }
     selections.set(agent, dispose)
     selectionDisposers.add(dispose)
@@ -324,7 +384,7 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
   }
   const record = (agent: RuntimeAgent, value: RuntimeDecision, reason: DecisionReason, failureCode?: string): void => {
     const route = value.decision.selection
-    const receiptType: RouteReceiptType = reason === 'initial' ? 'selected' : 'fallback'
+    const receiptType: RouteReceiptType = reason === 'escalated' ? 'escalated' : reason === 'initial' ? 'selected' : 'fallback'
     const receipt = appendRouteReceipt(agent, value, receiptType, { ...(failureCode === undefined ? {} : { failureCode }) })
     if (receipt === 'conflict') {
       ctx.logger.warn('[dsh-quota-router] conflicting route receipt profile=%s turn=%s type=%s', value.decision.profileId, value.decision.turn ?? 'unknown', receiptType)
@@ -336,6 +396,23 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       value.decision.profileId, value.decision.candidateIndex + 1, value.profile.candidates.length,
       route.provider, route.model, value.decision.sourceTier, reason,
       failureCode === undefined ? '' : ` failure=${failureCode}`)
+    if (activeConfig.notifyOnSwitch && reason !== 'initial') {
+      ctx.logger.info(
+        `[dsh-quota-router] ${reason} profile=${value.decision.profileId} route=${route.provider}/${route.model}${failureCode ? ` (${failureCode})` : ''}`,
+      )
+      try {
+        ;(ctx as unknown as { emit?: (event: string, payload: unknown) => void }).emit?.('quota-router/switch', {
+          reason,
+          profileId: value.decision.profileId,
+          provider: route.provider,
+          model: route.model,
+          sourceTier: value.decision.sourceTier,
+          ...(failureCode === undefined ? {} : { failureCode }),
+        })
+      } catch {
+        // Never let switch notification listeners break routing.
+      }
+    }
   }
   const selectAndApply = (agent: RuntimeAgent, profile: ResolvedProfile, decision: RouteDecision, reason: DecisionReason, failureCode?: string): RuntimeDecision | undefined => {
     if (decision.turn === undefined) return undefined
@@ -346,6 +423,9 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       ctx.logger.warn('[dsh-quota-router] profile=%s source=%s has not passed native route validation', profile.id, candidate.sourceId)
       return undefined
     }
+    const agentState = getRuntime(agent)
+    const existing = agentState.turns.get(turnKey(decision.turn))
+    const preserveMeta = existing !== undefined && existing.generation === configGeneration
     const state: RuntimeDecision = {
       profile,
       decision: {
@@ -370,15 +450,16 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
         }),
       },
       generation: configGeneration,
+      ...(preserveMeta && existing.failures !== undefined ? { failures: existing.failures } : {}),
+      ...(preserveMeta && existing.escalatedFrom !== undefined ? { escalatedFrom: existing.escalatedFrom } : {}),
     }
-    const agentState = getRuntime(agent)
     agentState.turns.set(turnKey(decision.turn), state)
     while (agentState.turns.size > 64) {
       const oldest = agentState.turns.keys().next().value as string | undefined
       if (oldest === undefined) break
       agentState.turns.delete(oldest)
     }
-    rememberUsage(String(agent.session.id), turnKey(decision.turn), state.decision.sourceTier)
+    rememberUsage(String(agent.session.id), turnKey(decision.turn), candidate.sourceId, state.decision.sourceTier)
     ensureSubagentSelection(agent)
     applySelection(agent, target)
     record(agent, state, reason, failureCode)
@@ -396,6 +477,23 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       if (profile !== undefined) break
     }
     if (profile === undefined) return result
+    let decisionReason: DecisionReason = 'initial'
+    if (profile.escalateTo !== undefined && profile.escalateKeywords !== undefined && profile.escalateKeywords.length > 0) {
+      const matchedEscalateKeyword = entered.messages.some((message) => {
+        if (message.source?.kind !== 'user') return false
+        const text = textOf(message)
+        if (text.length === 0) return false
+        const haystack = activeConfig.matchCase ? text : text.toLowerCase()
+        return profile!.escalateKeywords!.some((keyword) => haystack.includes(activeConfig.matchCase ? keyword : keyword.toLowerCase()))
+      })
+      if (matchedEscalateKeyword) {
+        const targetProfile = activeConfig.profiles.find((p) => p.id === profile!.escalateTo && p.enabled)
+        if (targetProfile !== undefined) {
+          profile = targetProfile
+          decisionReason = 'escalated'
+        }
+      }
+    }
     const generation = configGeneration
     try {
       await waitForValidation(payload.signal)
@@ -403,18 +501,48 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       return result
     }
     if (!activeConfig.enabled || generation !== configGeneration || validatedGeneration !== configGeneration) return result
-    const decision = initialDecision(profile, (candidate) => {
+    const now = Date.now()
+    const isBlocked = (candidate: ResolvedCandidate): boolean => {
       const target = validated.get(candidateKey(profile.id, candidate))
-      return target === undefined || isCoolingDown(candidate)
-    }, payload.turn)
+      return target === undefined || isCoolingDown(candidate) || isScheduleBlocked(candidate, now) || isBudgetBlocked(candidate, now)
+    }
+    const sessionId = String(payload.agent.session.id)
+    const stickyKey = `${sessionId}:${profile.id}`
+    let decision: RouteDecision | undefined
+    if (decisionReason !== 'escalated' && isStickyEnabled(profile)) {
+      const stickySourceId = stickyRoutes.get(stickyKey)
+      if (stickySourceId !== undefined) {
+        const stickyIndex = profile.candidates.findIndex((candidate) => candidate.sourceId === stickySourceId)
+        const stickyCandidate = stickyIndex >= 0 ? profile.candidates[stickyIndex] : undefined
+        if (stickyCandidate !== undefined && stickyCandidate.autoEligible && !isBlocked(stickyCandidate)) {
+          decision = {
+            profileId: profile.id,
+            candidateIndex: stickyIndex,
+            selection: selectionOf(stickyCandidate),
+            sourceTier: stickyCandidate.sourceTier,
+            ...(payload.turn === undefined ? {} : { turn: payload.turn }),
+          }
+          setStickyRoute(stickyKey, stickySourceId)
+        } else {
+          stickyRoutes.delete(stickyKey)
+        }
+      }
+    }
+    if (decision === undefined) {
+      decision = initialDecision(profile, isBlocked, payload.turn, effectiveCandidateOrder(profile, now))
+    }
     if (decision === undefined) {
       ctx.logger.warn('[dsh-quota-router] profile=%s has no healthy auto-eligible candidate', profile.id)
       return result
     }
-    selectAndApply(payload.agent, profile, decision, 'initial')
+    const applied = selectAndApply(payload.agent, profile, decision, decisionReason)
+    if (applied !== undefined && isStickyEnabled(profile)) {
+      const chosen = profile.candidates[applied.decision.candidateIndex]
+      if (chosen !== undefined) setStickyRoute(stickyKey, chosen.sourceId)
+    }
     return result
   }
-  const onFailure = async (payload: { agent: RuntimeAgent; turn: TurnId; provider?: string; signal?: AbortSignal; failure: { code?: string; status?: number } }, next: () => unknown): Promise<unknown> => {
+  const onFailure = async (payload: { agent: RuntimeAgent; turn: TurnId; provider?: string; signal?: AbortSignal; failure: FailureInfo }, next: () => unknown): Promise<unknown> => {
     let state = getRuntime(payload.agent).turns.get(turnKey(payload.turn))
     if (state === undefined) return next()
     if (state.generation !== configGeneration) {
@@ -429,7 +557,8 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       if (profile === undefined) return next()
       const candidateIndex = oldCandidate === undefined ? -1 : profile.candidates.findIndex((candidate) => candidate.sourceId === oldCandidate.sourceId)
       if (candidateIndex < 0) {
-        const replacement = initialDecision(profile, (candidate) => validated.get(candidateKey(profile.id, candidate)) === undefined || isCoolingDown(candidate), payload.turn)
+        const now = Date.now()
+        const replacement = initialDecision(profile, (candidate) => validated.get(candidateKey(profile.id, candidate)) === undefined || isCoolingDown(candidate) || isScheduleBlocked(candidate, now) || isBudgetBlocked(candidate, now), payload.turn, effectiveCandidateOrder(profile, now))
         if (replacement === undefined || selectAndApply(payload.agent, profile, replacement, 'initial', payload.failure.code) === undefined) return next()
         return { kind: 'retry' }
       }
@@ -446,11 +575,13 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       state = rebound
     }
     if (payload.provider !== undefined && payload.provider !== state.decision.selection.provider) return next()
+    state.failures = (state.failures ?? 0) + 1
     const kind = classifyFailure(payload.failure)
     if (kind === 'other') {
       appendRouteReceipt(payload.agent, state, 'failed', { ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
       return next()
     }
+    let retriedBelowThreshold = false
     if (kind === 'transient') {
       const currentCandidate = state.profile.candidates[state.decision.candidateIndex]
       if (currentCandidate === undefined) return next()
@@ -460,22 +591,67 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
         const failures = (transientFailures.get(route) ?? 0) + 1
         if (failures < activeConfig.transientFailureThreshold) {
           transientFailures.set(route, failures)
-          appendRouteReceipt(payload.agent, state, 'retried', { attempt: failures, ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
-          return next()
+          retriedBelowThreshold = true
+          const canEscalateNow = state.profile.escalateTo !== undefined
+            && !(state.escalatedFrom?.has(state.profile.id) ?? false)
+            && state.failures >= (state.profile.escalateAfterFailures ?? 2)
+          if (!canEscalateNow) {
+            appendRouteReceipt(payload.agent, state, 'retried', { attempt: failures, ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
+            return next()
+          }
+        } else {
+          transientFailures.delete(route)
+          const cooldownDuration = resolveCooldownMs(payload.failure, activeConfig.cooldownMs)
+          const until = Date.now() + cooldownDuration
+          cooldowns.set(route, until)
+          ledger.recordCooldown({ route, until, state: 'opened', agentId: String(payload.agent.id), profileId: state.profile.id, candidateIndex: state.decision.candidateIndex, ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
+          appendRouteReceipt(payload.agent, state, 'cooldown', { ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
+          ctx.logger.warn('[dsh-quota-router] cooldown route=%s until=%s failures=%s', route, new Date(until).toISOString(), failures)
         }
-        transientFailures.delete(route)
-        const until = Date.now() + activeConfig.cooldownMs
-        cooldowns.set(route, until)
-        ledger.recordCooldown({ route, until, state: 'opened', agentId: String(payload.agent.id), profileId: state.profile.id, candidateIndex: state.decision.candidateIndex, ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
-        appendRouteReceipt(payload.agent, state, 'cooldown', { ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
-        ctx.logger.warn('[dsh-quota-router] cooldown route=%s until=%s failures=%s', route, new Date(until).toISOString(), failures)
       }
     }
-    const following = nextDecision(state.profile, state.decision, (candidate) => {
-      const target = validated.get(candidateKey(state.profile.id, candidate))
-      return target === undefined || isCoolingDown(candidate)
-    }, payload.turn)
+    const now = Date.now()
+    const isBlockedFor = (targetProfile: ResolvedProfile) => (candidate: ResolvedCandidate): boolean => {
+      const target = validated.get(candidateKey(targetProfile.id, candidate))
+      return target === undefined || isCoolingDown(candidate) || isScheduleBlocked(candidate, now) || isBudgetBlocked(candidate, now)
+    }
+    const following = nextDecision(state.profile, state.decision, isBlockedFor(state.profile), payload.turn, effectiveCandidateOrder(state.profile, now))
+    const escalatedFrom = state.escalatedFrom ?? new Set<string>()
+    const escalateThreshold = state.profile.escalateAfterFailures ?? 2
+    if (
+      state.profile.escalateTo !== undefined
+      && !escalatedFrom.has(state.profile.id)
+      && (state.failures >= escalateThreshold || following === undefined)
+    ) {
+      const targetProfile = activeConfig.profiles.find((p) => p.id === state.profile.escalateTo && p.enabled)
+      if (targetProfile !== undefined) {
+        const escalatedDecision = initialDecision(targetProfile, isBlockedFor(targetProfile), payload.turn, effectiveCandidateOrder(targetProfile, now))
+        if (escalatedDecision !== undefined) {
+          escalatedFrom.add(state.profile.id)
+          state.escalatedFrom = escalatedFrom
+          const changed = selectAndApply(payload.agent, targetProfile, escalatedDecision, 'escalated', payload.failure.code)
+          if (changed !== undefined) {
+            if (isStickyEnabled(targetProfile)) {
+              const chosen = targetProfile.candidates[changed.decision.candidateIndex]
+              if (chosen !== undefined) setStickyRoute(`${String(payload.agent.session.id)}:${targetProfile.id}`, chosen.sourceId)
+            }
+            if (payload.agent.model !== undefined && !equal(changed.decision.selection, state.decision.selection)) return next()
+            return { kind: 'retry' }
+          }
+        }
+      }
+    }
+    if (retriedBelowThreshold) {
+      const currentCandidate = state.profile.candidates[state.decision.candidateIndex]
+      const route = currentCandidate === undefined ? '' : healthKey(currentCandidate)
+      const attempt = transientFailures.get(route) ?? 1
+      appendRouteReceipt(payload.agent, state, 'retried', { attempt, ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
+      return next()
+    }
     if (following === undefined) {
+      if (isStickyEnabled(state.profile)) {
+        stickyRoutes.delete(`${String(payload.agent.session.id)}:${state.profile.id}`)
+      }
       appendRouteReceipt(payload.agent, state, 'failed', { ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
       ctx.logger.warn('[dsh-quota-router] profile=%s exhausted candidates after %s', state.profile.id, payload.failure.code ?? 'unknown')
       return next()
@@ -483,6 +659,11 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
     const reason: DecisionReason = kind === 'transient' ? 'cooldown' : 'fallback'
     const changed = selectAndApply(payload.agent, state.profile, following, reason, payload.failure.code)
     if (changed === undefined) return next()
+    if (isStickyEnabled(state.profile)) {
+      const chosen = state.profile.candidates[changed.decision.candidateIndex]
+      if (chosen !== undefined) setStickyRoute(`${String(payload.agent.session.id)}:${state.profile.id}`, chosen.sourceId)
+    }
+    if (payload.agent.model !== undefined && !equal(changed.decision.selection, state.decision.selection)) return next()
     return { kind: 'retry' }
   }
   const onRequest = async (payload: { agent: RuntimeAgent; turn: TurnId; signal?: AbortSignal }, next: () => Promise<{ provider: string; model: string; reasoningEffort?: unknown } | undefined>): Promise<{ provider: string; model: string; reasoningEffort?: unknown } | undefined> => {
@@ -515,6 +696,9 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
     const candidate = state.profile.candidates[state.decision.candidateIndex]
     if (candidate === undefined || validated.get(candidateKey(state.profile.id, candidate)) === undefined) return base
     const target = state.decision.selection
+    if (payload.agent.model !== undefined && !equal({ provider: base.provider, model: base.model, ...(base.reasoningEffort === undefined ? {} : { reasoningEffort: String(base.reasoningEffort) }) }, target)) {
+      return base
+    }
     return {
       ...base,
       provider: target.provider,
@@ -526,21 +710,23 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
     const sessionId = String(session.id)
     const data = event.data
     if (event.type === 'assistant/chunk' && data?.chunk?.type === 'usage' && data.chunk.usage !== undefined && data.turn !== undefined && data.step !== undefined) {
-      const tier = usageRoutes.get(sessionId)?.get(turnKey(data.turn))
-      if (tier === undefined) return
+      const routeInfo = usageRoutes.get(sessionId)?.get(turnKey(data.turn))
+      if (routeInfo === undefined) return
       const eventId = `${sessionId}:${data.turn}:${data.step}`
       if (usageSteps.has(eventId)) return
       usageSteps.add(eventId)
       while (usageSteps.size > 128) usageSteps.delete(usageSteps.values().next().value as string)
-      ledger.recordUsage(tier, data.chunk.usage, eventId, sessionId)
+      ledger.recordUsage(routeInfo.tier, data.chunk.usage, eventId, sessionId)
+      const totalTokens = (data.chunk.usage.inputTokens ?? 0) + (data.chunk.usage.outputTokens ?? 0)
+      if (totalTokens > 0) budgetTracker.record(routeInfo.sourceId, routeInfo.tier, totalTokens)
       return
     }
     if (event.type !== 'assistant/message') return
     const usage = data?.usage
     if (usage === undefined || data?.turn === undefined) return
     const routeMap = usageRoutes.get(sessionId)
-    const tier = routeMap?.get(turnKey(data.turn))
-    if (tier === undefined) return
+    const routeInfo = routeMap?.get(turnKey(data.turn))
+    if (routeInfo === undefined) return
     const stepKey = `${sessionId}:${data.turn}:${data.step ?? 'message'}`
     if (usageSteps.has(stepKey)) return
     usageSteps.add(stepKey)
@@ -548,7 +734,9 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
     const eventId = event.seq === undefined
       ? data.message?.id === undefined ? undefined : `${sessionId}:message:${data.message.id}`
       : `${sessionId}:event:${event.seq}`
-    ledger.recordUsage(tier, usage, eventId, sessionId)
+    ledger.recordUsage(routeInfo.tier, usage, eventId, sessionId)
+    const totalTokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
+    if (totalTokens > 0) budgetTracker.record(routeInfo.sourceId, routeInfo.tier, totalTokens)
   }
 
   const onTurnStopping = (payload: { agent: RuntimeAgent; turn: TurnId }): void => {
@@ -577,34 +765,58 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       schema: { type: 'object' },
       render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }],
     },
-    execute: async () => ({
-      ledger: ledger.snapshot(),
-      cooldowns: [...cooldowns.entries()]
-        .filter(([route, until]) => { endExpiredCooldown(route); return cooldowns.get(route) === until })
-        .map(([route, until]) => ({ route, until })),
-    }),
+    execute: async () => {
+      const now = Date.now()
+      return {
+        ledger: ledger.snapshot(),
+        cooldowns: [...cooldowns.entries()]
+          .filter(([route, until]) => { endExpiredCooldown(route); return cooldowns.get(route) === until })
+          .map(([route, until]) => ({ route, until })),
+        activePeakSources: activeConfig.sources
+          .filter((source) => source.schedule !== undefined)
+          .map((source) => ({
+            sourceId: source.id,
+            provider: source.provider,
+            action: source.schedule?.action ?? 'deprioritize',
+            inPeak: isInPeakWindow(source.schedule, now),
+          })),
+        stickyRoutes: stickyRoutes.size,
+        budget: budgetTracker.snapshot(now),
+      }
+    },
   })
 
   startValidation()
-  const disposeWatch = settings.watch((next) => {
+  const reloadLiveSettings = (next: QuotaRouterConfig): void => {
     try {
       activeConfig = resolveConfig(next)
       policyVersion = createFingerprint(activeConfig as unknown as FingerprintValue)
       configGeneration += 1
       clearAgentRoutes()
+      stickyRoutes.clear()
       cooldowns.clear()
       transientFailures.clear()
       ledger.resize(activeConfig.ledgerLimit)
+      const previousBudgetTracker = budgetTracker
+      const nextBudgetTracker = createBudgetTracker(activeConfig)
+      budgetTracker = nextBudgetTracker
+      void previousBudgetTracker.flush().then(() => nextBudgetTracker.hydrate())
       startValidation()
     } catch (error) {
       ctx.logger.warn('[dsh-quota-router] ignoring invalid live settings: %s', error instanceof Error ? error.message : String(error))
     }
+  }
+  const disposeWatch = settings?.watch?.(reloadLiveSettings)
+  const disposeSettingsUpdated = anyCtx.on('settings/document-updated', (ns: unknown) => {
+    if (String(ns) === QUOTA_ROUTER_NAMESPACE) reloadLiveSettings(readSettings())
   })
   const disposeAdaptersUpdated = anyCtx.on('llm/adapters-updated', () => { startValidation() })
   return () => {
-    disposePreStep(); disposeFailure(); disposeRequest(); disposeSessionEvent(); disposeTurnStopping(); disposeStatus(); disposeWatch(); disposeAdaptersUpdated()
+    disposePreStep(); disposeFailure(); disposeRequest(); disposeSessionEvent(); disposeTurnStopping(); disposeStatus(); disposeWatch?.(); disposeSettingsUpdated(); disposeAdaptersUpdated(); disposeSettingsUi?.(); disposeBundledSkill()
     validationAbort.abort()
+    stickyRoutes.clear()
     usageRoutes.clear()
+    void budgetTracker.flush()
     for (const dispose of [...selectionDisposers]) dispose()
   }
 }

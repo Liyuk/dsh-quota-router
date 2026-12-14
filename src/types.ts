@@ -1,5 +1,33 @@
 export type SourceTier = 'free' | 'subscription' | 'unlimited' | 'quota' | 'payg' | 'paid' | 'manual' | 'emergency'
 
+export type ScheduleAction = 'deprioritize' | 'block'
+export type SchedulePreset = 'cn-deepseek-peak'
+export type BudgetAction = 'block' | 'warn'
+
+export interface PersistenceConfig {
+  path?: string
+}
+
+export interface ScheduleWindowConfig {
+  /** 0 = Sunday .. 6 = Saturday. When omitted, matches every day. */
+  days?: number[]
+  /** Start time in 24h HH:MM format (00:00..23:59). */
+  start: string
+  /** End time in 24h HH:MM format (00:00..23:59 or 24:00). */
+  end: string
+  /** IANA timezone (defaults to UTC for custom windows). */
+  timezone?: string
+}
+
+export interface SourceScheduleConfig {
+  preset?: SchedulePreset
+  windows?: ScheduleWindowConfig[]
+  action?: ScheduleAction
+  peakPriority?: number
+  holidays?: string[]
+  workdays?: string[]
+}
+
 export interface RouteTarget {
   provider: string
   model: string
@@ -25,6 +53,8 @@ export interface SourceConfig {
   enabled?: boolean
   /** Enables automatic routing for non-paid sources by default; paid sources additionally require allowPaidFallback. */
   autoEligible?: boolean
+  /** Optional peak-hour / time-window schedule for this source. */
+  schedule?: SourceScheduleConfig
 }
 
 /** A task profile maps each source to the model to use on that source. */
@@ -36,6 +66,14 @@ export interface ProfileConfig {
   modelBySource: Record<string, string | ModelRouteConfig>
   /** Optional default applied to string mappings and mappings without an override. */
   reasoningEffort?: string
+  /** Override sessionCacheAffinity for this profile. */
+  sticky?: boolean
+  /** Optional target profile ID to vertically escalate to on repeated/exhausted failures or escalateKeywords. */
+  escalateTo?: string
+  /** Number of turn failures before escalating to escalateTo (defaults to 2 when escalateTo is set). */
+  escalateAfterFailures?: number
+  /** Keywords that immediately trigger vertical escalation to escalateTo on pre-step. */
+  escalateKeywords?: string[]
 }
 
 export interface QuotaRouterConfig {
@@ -46,6 +84,18 @@ export interface QuotaRouterConfig {
   ledgerLimit?: number
   /** Explicitly permit automatic selection of sources marked paid. Defaults to false. */
   allowPaidFallback?: boolean
+  /** Enable session-level prompt cache affinity (sticky routing) by default. */
+  sessionCacheAffinity?: boolean
+  /** Daily token budgets (input + output) keyed by sourceId or SourceTier. */
+  dailyTokenBudget?: Record<string, number>
+  /** Action to take when a daily token budget is exceeded ('block' | 'warn'). Defaults to 'block'. */
+  budgetAction?: BudgetAction
+  /** IANA timezone for daily budget rollover. Defaults to 'UTC'. */
+  budgetTimezone?: string
+  /** Optional JSONL persistence configuration for daily token budgets. */
+  persistence?: PersistenceConfig
+  /** Log and emit a switch notice when routing falls back, cools down, or escalates. Defaults to false. */
+  notifyOnSwitch?: boolean
   sources?: SourceConfig[]
   profiles?: ProfileConfig[]
 }
@@ -54,7 +104,9 @@ export interface QuotaRouterConfig {
 export interface ResolvedCandidate extends RouteTarget {
   sourceId: string
   sourceTier: SourceTier
+  priority: number
   autoEligible: boolean
+  schedule?: SourceScheduleConfig
 }
 
 export interface ResolvedSource {
@@ -65,6 +117,7 @@ export interface ResolvedSource {
   priority: number
   enabled: boolean
   autoEligible: boolean
+  schedule?: SourceScheduleConfig
 }
 
 export interface ResolvedProfile {
@@ -72,6 +125,10 @@ export interface ResolvedProfile {
   enabled: boolean
   keywords: string[]
   reasoningEffort?: string
+  sticky?: boolean
+  escalateTo?: string
+  escalateAfterFailures?: number
+  escalateKeywords?: string[]
   /** For each declared source, the resolved candidate in source-priority order. */
   candidates: ResolvedCandidate[]
 }
@@ -83,6 +140,12 @@ export interface ResolvedQuotaRouterConfig {
   cooldownMs: number
   ledgerLimit: number
   allowPaidFallback: boolean
+  sessionCacheAffinity: boolean
+  dailyTokenBudget: Record<string, number>
+  budgetAction: BudgetAction
+  budgetTimezone: string
+  persistence?: PersistenceConfig
+  notifyOnSwitch: boolean
   sources: ResolvedSource[]
   profiles: ResolvedProfile[]
 }
@@ -105,12 +168,15 @@ export interface RouteDecision {
 
 export interface FailureInfo {
   code?: string
+  message?: string
   status?: number
+  retryAfterMs?: number
+  headers?: Record<string, string | undefined>
 }
 
 export type FailureKind = 'stable' | 'transient' | 'other'
 
-export type DecisionReason = 'initial' | 'fallback' | 'cooldown' | 'manual'
+export type DecisionReason = 'initial' | 'fallback' | 'cooldown' | 'manual' | 'escalated'
 
 export interface LedgerEntry {
   at: number
@@ -143,7 +209,7 @@ export interface UsageTotals {
   reasoningTokens: number
 }
 
-export type RouteReceiptType = 'selected' | 'retried' | 'fallback' | 'cooldown' | 'completed' | 'failed'
+export type RouteReceiptType = 'selected' | 'retried' | 'fallback' | 'cooldown' | 'completed' | 'failed' | 'escalated'
 
 export type ContextObservationStatus = 'unknown' | 'present' | 'absent'
 
@@ -203,6 +269,7 @@ export interface SessionReceiptSnapshot {
     retries: number
     fallbacks: number
     cooldowns: number
+    escalations?: number
     completed: number
     failed: number
   }
