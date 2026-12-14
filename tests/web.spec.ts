@@ -1,5 +1,7 @@
 import { Readable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
+import { Config, resolveConfig } from '../src/config.ts'
+import type { QuotaRouterConfig } from '../src/types.ts'
 import { QuotaRouterWebBackend } from '../src/web.ts'
 
 function request(method: string, body?: string, headers: Record<string, string> = {}, url = '/'): any {
@@ -92,5 +94,30 @@ describe('quota-router web settings backend', () => {
     await backend.handle(request('POST', JSON.stringify({ action: 'save', expectedRevision: 3, value: { enabled: false, sources: [], profiles: [] } }), { 'content-type': 'application/json' }), output.res)
     expect(output.status).toBe(200)
     expect(output.value).toMatchObject({ ok: true, value: { revision: 4, value: { enabled: false } } })
+  })
+
+  it('marks all top-level Config fields as volatile so dsh-settings describes quota-router', () => {
+    const dict = (Config as any).dict as Record<string, any>
+    expect(Object.keys(dict).length).toBeGreaterThan(0)
+    expect(Object.values(dict).every((s: any) => s.meta?.volatile === true)).toBe(true)
+  })
+
+  it('unwraps schemastery volatile cells when resolving Config({})', () => {
+    const resolved = resolveConfig(Config({} as QuotaRouterConfig))
+    expect(resolved).toMatchObject({
+      enabled: true,
+      matchCase: false,
+      transientFailureThreshold: 2,
+      cooldownMs: 60_000,
+      ledgerLimit: 200,
+      allowPaidFallback: false,
+      sessionCacheAffinity: false,
+      dailyTokenBudget: {},
+      budgetAction: 'block',
+      budgetTimezone: 'UTC',
+      notifyOnSwitch: false,
+      sources: [],
+      profiles: [],
+    })
   })
 })

@@ -71,20 +71,20 @@ const persistenceSchema = z.object({
 })
 
 export const Config = z.object({
-  enabled: z.boolean().default(true),
-  matchCase: z.boolean().default(false),
-  transientFailureThreshold: z.number().default(2),
-  cooldownMs: z.number().default(60_000),
-  ledgerLimit: z.number().default(200),
-  allowPaidFallback: z.boolean().default(false),
-  sessionCacheAffinity: z.boolean().default(false),
-  dailyTokenBudget: z.dict(z.number()).default({}),
-  budgetAction: z.string().default('block'),
-  budgetTimezone: z.string().default('UTC'),
-  persistence: persistenceSchema,
-  notifyOnSwitch: z.boolean().default(false),
-  sources: z.array(sourceSchema).default([]),
-  profiles: z.array(profileSchema).default([]),
+  enabled: z.boolean().default(true).volatile(),
+  matchCase: z.boolean().default(false).volatile(),
+  transientFailureThreshold: z.number().default(2).volatile(),
+  cooldownMs: z.number().default(60_000).volatile(),
+  ledgerLimit: z.number().default(200).volatile(),
+  allowPaidFallback: z.boolean().default(false).volatile(),
+  sessionCacheAffinity: z.boolean().default(false).volatile(),
+  dailyTokenBudget: z.dict(z.number()).default({}).volatile(),
+  budgetAction: z.string().default('block').volatile(),
+  budgetTimezone: z.string().default('UTC').volatile(),
+  persistence: persistenceSchema.volatile(),
+  notifyOnSwitch: z.boolean().default(false).volatile(),
+  sources: z.array(sourceSchema).default([]).volatile(),
+  profiles: z.array(profileSchema).default([]).volatile(),
 }) as unknown as Schema<QuotaRouterConfig> & ((value: QuotaRouterConfig) => QuotaRouterConfig)
 
 function text(value: string | undefined, path: string): string {
@@ -260,7 +260,30 @@ function profile(raw: ProfileConfig, index: number, ids: Set<string>): ResolvedP
   }
 }
 
+function unwrapVolatile<T>(value: T): T {
+  if (
+    typeof value === 'object'
+    && value !== null
+    && typeof (value as { get?: unknown }).get === 'function'
+    && Object.getOwnPropertySymbols(value).some((s) => s.description === 'cosmokit.volatile.write')
+  ) {
+    return (value as unknown as { get: () => unknown }).get() as T
+  }
+  return value
+}
+
+function unwrapConfig(raw: QuotaRouterConfig = {}): QuotaRouterConfig {
+  const unwrapped = unwrapVolatile(raw) ?? {}
+  if (typeof unwrapped !== 'object' || unwrapped === null) return {}
+  const out: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(unwrapped)) {
+    out[key] = unwrapVolatile(val)
+  }
+  return out as QuotaRouterConfig
+}
+
 export function resolveConfig(raw: QuotaRouterConfig = {}): ResolvedQuotaRouterConfig {
+  raw = unwrapConfig(raw)
   const threshold = raw.transientFailureThreshold ?? 2
   const cooldownMs = raw.cooldownMs ?? 60_000
   const ledgerLimit = raw.ledgerLimit ?? 200

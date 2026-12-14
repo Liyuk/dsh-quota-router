@@ -7,46 +7,146 @@ const SETTINGS_ROUTE = '/_dsh/quota-router/settings'
 export type SourceTier = 'free' | 'subscription' | 'unlimited' | 'quota' | 'payg' | 'paid' | 'manual' | 'emergency'
 export const SOURCE_TIERS: SourceTier[] = ['free', 'subscription', 'unlimited', 'quota', 'payg', 'paid', 'manual', 'emergency']
 
-type ModelRouteConfig = { model: string; reasoningEffort?: string }
-export type SourceConfig = { id: string; provider: string; name?: string; tier: SourceTier; priority: number; enabled?: boolean; autoEligible?: boolean }
-export type ProfileConfig = { id: string; enabled?: boolean; keywords: string[]; reasoningEffort?: string; modelBySource: Record<string, string | ModelRouteConfig> }
-export type QuotaRouterConfig = { enabled?: boolean; matchCase?: boolean; transientFailureThreshold?: number; cooldownMs?: number; ledgerLimit?: number; allowPaidFallback?: boolean; sources?: SourceConfig[]; profiles?: ProfileConfig[] }
+export type ScheduleAction = 'deprioritize' | 'block'
+export type SchedulePreset = 'cn-deepseek-peak'
+export type BudgetAction = 'block' | 'warn'
+export type PersistenceConfig = { path?: string }
+export type SourceScheduleConfig = {
+  preset?: SchedulePreset
+  action?: ScheduleAction
+  peakPriority?: number
+  windows?: Array<{ days?: number[]; start: string; end: string; timezone?: string }>
+  holidays?: string[]
+  workdays?: string[]
+}
 
-type Snapshot = { namespace: string; value: QuotaRouterConfig; base?: Partial<QuotaRouterConfig>; user?: Partial<QuotaRouterConfig>; revision: number; writable: boolean }
+type ModelRouteConfig = { model: string; reasoningEffort?: string }
+export type SourceConfig = { id: string; provider: string; name?: string; tier: SourceTier; priority: number; enabled?: boolean; autoEligible?: boolean; schedule?: SourceScheduleConfig }
+export type ProfileConfig = { id: string; enabled?: boolean; keywords: string[]; reasoningEffort?: string; modelBySource: Record<string, string | ModelRouteConfig>; sticky?: boolean; escalateTo?: string; escalateAfterFailures?: number; escalateKeywords?: string[] }
+export type QuotaRouterConfig = {
+  enabled?: boolean
+  matchCase?: boolean
+  transientFailureThreshold?: number
+  cooldownMs?: number
+  ledgerLimit?: number
+  allowPaidFallback?: boolean
+  sessionCacheAffinity?: boolean
+  notifyOnSwitch?: boolean
+  dailyTokenBudget?: Record<string, number>
+  budgetAction?: BudgetAction
+  budgetTimezone?: string
+  persistence?: PersistenceConfig
+  sources?: SourceConfig[]
+  profiles?: ProfileConfig[]
+}
+
+export type Snapshot = { namespace: string; value: QuotaRouterConfig; base?: Partial<QuotaRouterConfig>; user?: Partial<QuotaRouterConfig>; revision: number; writable: boolean }
 export interface SettingsCatalog {
   getSnapshot(): { catalog?: LocalCatalog; error?: string }
   refresh(): Promise<void>
   subscribe(listener: () => void): () => void
 }
 type SettingsProps = { catalog: SettingsCatalog }
-type Draft = Required<Pick<QuotaRouterConfig, 'enabled' | 'matchCase' | 'transientFailureThreshold' | 'cooldownMs' | 'ledgerLimit' | 'allowPaidFallback' | 'sources' | 'profiles'>> & Record<string, unknown>
+export type Draft = Required<Pick<
+  QuotaRouterConfig,
+  | 'enabled'
+  | 'matchCase'
+  | 'transientFailureThreshold'
+  | 'cooldownMs'
+  | 'ledgerLimit'
+  | 'allowPaidFallback'
+  | 'sessionCacheAffinity'
+  | 'notifyOnSwitch'
+  | 'dailyTokenBudget'
+  | 'budgetAction'
+  | 'budgetTimezone'
+  | 'sources'
+  | 'profiles'
+>> & { persistence?: PersistenceConfig } & Record<string, unknown>
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const equal = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right)
 
 export function normalizeConfig(config: QuotaRouterConfig): Draft {
+  const base = clone(config) as Record<string, unknown>
+  delete base.persistence
+  const persistence = config.persistence === undefined ? undefined : clone(config.persistence)
   return {
-    ...clone(config) as Record<string, unknown>,
+    ...base,
     enabled: config.enabled !== false,
     matchCase: config.matchCase === true,
     transientFailureThreshold: config.transientFailureThreshold ?? 2,
     cooldownMs: config.cooldownMs ?? 60_000,
     ledgerLimit: config.ledgerLimit ?? 200,
     allowPaidFallback: config.allowPaidFallback === true,
+    sessionCacheAffinity: config.sessionCacheAffinity === true,
+    notifyOnSwitch: config.notifyOnSwitch === true,
+    dailyTokenBudget: clone(config.dailyTokenBudget ?? {}),
+    budgetAction: config.budgetAction ?? 'block',
+    budgetTimezone: config.budgetTimezone ?? 'UTC',
+    ...(persistence === undefined ? {} : { persistence }),
     sources: clone(config.sources ?? []),
     profiles: clone(config.profiles ?? []),
   }
 }
 
-function trimConfig(draft: Draft): Draft {
-  const sources = draft.sources.map((source) => ({ ...source, id: source.id.trim(), provider: source.provider.trim(), ...(source.name?.trim() ? { name: source.name.trim() } : {}) }))
-  const profiles = draft.profiles.map((profile) => ({
-    ...profile,
-    id: profile.id.trim(),
-    keywords: profile.keywords.map((keyword) => keyword.trim()).filter(Boolean),
-    ...(profile.reasoningEffort?.trim() ? { reasoningEffort: profile.reasoningEffort.trim() } : {}),
-  }))
-  return { ...draft, sources, profiles }
+export function trimConfig(draft: Draft): Draft {
+  const sources = draft.sources.map((source) => {
+    const next: SourceConfig = {
+      id: source.id.trim(),
+      provider: source.provider.trim(),
+      tier: source.tier,
+      priority: source.priority,
+      ...(source.name?.trim() ? { name: source.name.trim() } : {}),
+      ...(source.enabled === undefined ? {} : { enabled: source.enabled }),
+      ...(source.autoEligible === undefined ? {} : { autoEligible: source.autoEligible }),
+    }
+    if (source.schedule !== undefined) {
+      const schedule = { ...source.schedule }
+      if (schedule.preset === undefined && schedule.windows === undefined && schedule.holidays === undefined && schedule.workdays === undefined && schedule.peakPriority === undefined) {
+        // omit empty schedule
+      } else {
+        next.schedule = schedule
+      }
+    }
+    return next
+  })
+  const profiles = draft.profiles.map((profile) => {
+    const next: ProfileConfig = {
+      id: profile.id.trim(),
+      keywords: profile.keywords.map((keyword) => keyword.trim()).filter(Boolean),
+      modelBySource: profile.modelBySource,
+      ...(profile.enabled === undefined ? {} : { enabled: profile.enabled }),
+      ...(profile.reasoningEffort?.trim() ? { reasoningEffort: profile.reasoningEffort.trim() } : {}),
+      ...(profile.sticky === undefined ? {} : { sticky: profile.sticky }),
+    }
+    const escalateTo = profile.escalateTo?.trim()
+    if (escalateTo) {
+      next.escalateTo = escalateTo
+      if (profile.escalateAfterFailures !== undefined) next.escalateAfterFailures = profile.escalateAfterFailures
+      if (profile.escalateKeywords !== undefined) {
+        const keywords = profile.escalateKeywords.map((keyword) => keyword.trim()).filter(Boolean)
+        if (keywords.length > 0) next.escalateKeywords = keywords
+      }
+    }
+    return next
+  })
+  const dailyTokenBudget: Record<string, number> = {}
+  for (const [key, value] of Object.entries(draft.dailyTokenBudget)) {
+    const trimmedKey = key.trim()
+    dailyTokenBudget[trimmedKey === '' ? key : trimmedKey] = value
+  }
+  const persistencePath = draft.persistence?.path?.trim()
+  const next: Draft = {
+    ...draft,
+    budgetTimezone: draft.budgetTimezone.trim(),
+    dailyTokenBudget,
+    sources,
+    profiles,
+  }
+  if (persistencePath) next.persistence = { path: persistencePath }
+  else delete next.persistence
+  return next
 }
 
 export function eligibility(source: SourceConfig, allowPaidFallback: boolean): { automatic: boolean; reason: string; tone: 'safe' | 'warning' | 'muted' } {
@@ -79,15 +179,53 @@ export function configErrors(draft: Draft): string[] {
     priorities.add(source.priority)
   }
   const profileIds = new Set<string>()
+  const profileById = new Map<string, ProfileConfig>()
   for (const [index, profile] of config.profiles.entries()) {
     if (profile.id === '') errors.push(`任务 ${index + 1} 缺少 ID`)
     if (profileIds.has(profile.id)) errors.push(`任务 ID 重复：${profile.id}`)
     profileIds.add(profile.id)
+    if (profile.id !== '') profileById.set(profile.id, profile)
     if (profile.keywords.length === 0) errors.push(`任务 ${profile.id || index + 1} 至少需要一个关键词`)
     if (Object.keys(profile.modelBySource).length === 0) errors.push(`任务 ${profile.id || index + 1} 至少需要一个来源模型映射`)
     for (const [sourceId, route] of Object.entries(profile.modelBySource)) {
       if (!sourceIds.has(sourceId)) errors.push(`任务 ${profile.id || index + 1} 引用了不存在的来源：${sourceId}`)
       if (routeFields(route).model.trim() === '') errors.push(`任务 ${profile.id || index + 1} 的 ${sourceId} 缺少模型 ID`)
+    }
+  }
+  for (const [index, profile] of config.profiles.entries()) {
+    if (profile.escalateTo !== undefined && profile.escalateTo !== '') {
+      if (profile.escalateTo === profile.id) {
+        errors.push(`任务 ${profile.id || index + 1} 的 escalateTo 不能指向自身`)
+      } else if (!profileIds.has(profile.escalateTo)) {
+        errors.push(`任务 ${profile.id || index + 1} 的 escalateTo 指向了不存在的任务：${profile.escalateTo}`)
+      } else {
+        const visited = new Set<string>([profile.id])
+        let current = profileById.get(profile.escalateTo)
+        while (current !== undefined) {
+          if (visited.has(current.id)) {
+            errors.push(`任务 ${profile.id || index + 1} 的 escalateTo 形成循环：${current.id}`)
+            break
+          }
+          visited.add(current.id)
+          current = current.escalateTo === undefined ? undefined : profileById.get(current.escalateTo)
+        }
+      }
+      if (profile.escalateAfterFailures !== undefined && (!Number.isSafeInteger(profile.escalateAfterFailures) || profile.escalateAfterFailures < 1)) {
+        errors.push(`任务 ${profile.id || index + 1} 的失败升级阈值必须是正整数`)
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(config.dailyTokenBudget)) {
+    if (key.trim() === '') errors.push('日 Token 预算的来源或 Tier Key 不能为空')
+    if (!Number.isSafeInteger(value) || value < 0) errors.push(`日 Token 预算 ${key || '(空)'} 必须是非负整数`)
+  }
+  if (config.budgetTimezone === '') {
+    errors.push('预算时区不能为空')
+  } else {
+    try {
+      new Intl.DateTimeFormat(undefined, { timeZone: config.budgetTimezone })
+    } catch {
+      errors.push(`预算时区无效：${config.budgetTimezone}`)
     }
   }
   if (!Number.isSafeInteger(config.transientFailureThreshold) || config.transientFailureThreshold < 1) errors.push('瞬态失败阈值必须是正整数')
@@ -108,12 +246,30 @@ export function projectedChains(draft: Draft): Array<{ profile: ProfileConfig; c
   }))
 }
 
-function changedUserConfig(snapshot: Snapshot, draft: Draft): QuotaRouterConfig {
+export function changedUserConfig(snapshot: Snapshot, draft: Draft): QuotaRouterConfig {
   const original = normalizeConfig(snapshot.value)
   const user = clone(snapshot.user ?? {}) as QuotaRouterConfig
   const userRecord = user as Record<string, unknown>
-  for (const key of ['enabled', 'matchCase', 'transientFailureThreshold', 'cooldownMs', 'ledgerLimit', 'allowPaidFallback', 'sources', 'profiles'] as const) {
-    if (!equal(draft[key], original[key])) userRecord[key] = draft[key]
+  for (const key of [
+    'enabled',
+    'matchCase',
+    'transientFailureThreshold',
+    'cooldownMs',
+    'ledgerLimit',
+    'allowPaidFallback',
+    'sessionCacheAffinity',
+    'notifyOnSwitch',
+    'dailyTokenBudget',
+    'budgetAction',
+    'budgetTimezone',
+    'persistence',
+    'sources',
+    'profiles',
+  ] as const) {
+    if (!equal(draft[key], original[key])) {
+      if (draft[key] === undefined) delete userRecord[key]
+      else userRecord[key] = draft[key]
+    }
   }
   delete userRecord.compaction
   return user
@@ -236,7 +392,7 @@ export function QuotaRouterSettings({ catalog: catalogSource }: SettingsProps): 
       <div><Badge tone="warning">请注意</Badge><h2 style={styles.ownershipTitle}>它不保证什么</h2><p>它不训练或改善模型，也不保证 fallback 一定成功。所有候选都不可用时保留 DSH 原始错误；Route Receipt 和 ledger 目前只保留有限的进程内记录，不是永久账单。</p></div>
     </section>
 
-    <section style={styles.card}><header style={styles.cardHeader}><div><p style={styles.eyebrow}>CURRENT CONFIGURATION</p><h2>当前路由结果</h2><p style={styles.small}>这里只展示配置投影；点击“编辑策略”后在宽弹层中修改。</p></div><Button onClick={() => void load(true)} disabled={busy}>刷新</Button></header><div style={styles.summaryList}>{chains.map(({ profile, candidates }, profileIndex) => <article style={styles.summaryRow} key={`${profile.id}-${profileIndex}`}><div><strong>{profile.id || '未命名任务'}</strong><small>{profile.keywords.slice(0, 4).join(' · ') || '无关键词'}{profile.keywords.length > 4 ? ' …' : ''}</small></div><div style={styles.summaryChain}>{candidates.length === 0 ? <span style={styles.small}>没有来源映射</span> : candidates.map((candidate, candidateIndex) => <span key={`${candidate.source.id}-${candidateIndex}`} style={styles.summaryRoute}><code>{candidate.source.provider}/{candidate.model}</code><Badge tone={candidate.status.tone}>{candidate.status.automatic ? '自动' : '跳过'}</Badge></span>)}</div></article>)}</div></section>
+    <section style={styles.card}><header style={styles.cardHeader}><div><p style={styles.eyebrow}>CURRENT CONFIGURATION</p><h2>当前路由结果</h2><p style={styles.small}>这里只展示配置投影；点击“编辑策略”后在宽弹层中修改。</p></div><Button onClick={() => void load(true)} disabled={busy}>刷新</Button></header><div className="quota-summary-list" style={styles.summaryList}>{chains.map(({ profile, candidates }, profileIndex) => <article className="quota-summary-row" style={styles.summaryRow} key={`${profile.id}-${profileIndex}`}><div><strong>{profile.id || '未命名任务'}</strong><small>{profile.keywords.slice(0, 4).join(' · ') || '无关键词'}{profile.keywords.length > 4 ? ' …' : ''}</small>{profile.escalateTo !== undefined && profile.escalateTo.trim() !== '' && <Badge tone="warning">{`→ ${profile.escalateTo}`}</Badge>}</div><div style={styles.summaryChain}>{candidates.length === 0 ? <span style={styles.small}>没有来源映射</span> : candidates.map((candidate, candidateIndex) => <span key={`${candidate.source.id}-${candidateIndex}`} style={styles.summaryRoute}><code>{candidate.source.provider}/{candidate.model}</code><Badge tone={candidate.status.tone}>{candidate.status.automatic ? '自动' : '跳过'}</Badge></span>)}</div></article>)}</div></section>
 
     {editing && <div className="quota-editor-modal" role="dialog" aria-modal="true" aria-labelledby="quota-editor-title"><div ref={editorPanelRef} className="quota-editor-panel" tabIndex={-1}><header className="quota-editor-header"><div><p style={styles.eyebrow}>POLICY EDITOR</p><h2 id="quota-editor-title">编辑 Quota Router 策略</h2><p style={styles.small}>{dirty ? '有未保存修改' : '当前配置已保存'} · 本地模型目录用于辅助选择，DSH native validation 是最终校验。</p></div><div style={styles.actions}><Button onClick={() => { if (dirty) setConfirmDiscard(true); else setEditing(false) }}>取消</Button><Button variant="primary" disabled={busy || !snapshot.writable || errors.length > 0 || !dirty} onClick={() => void save().then(() => setEditing(false))}>保存</Button></div></header>
 
@@ -251,17 +407,33 @@ export function QuotaRouterSettings({ catalog: catalogSource }: SettingsProps): 
       <label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={draft.enabled} disabled={readOnly} onChange={(event) => update({ enabled: event.target.checked })} /><span>启用 Quota Router</span></label>
       <label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={draft.matchCase} disabled={readOnly} onChange={(event) => update({ matchCase: event.target.checked })} /><span>关键词区分大小写</span></label>
       <label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={draft.allowPaidFallback} disabled={readOnly} onChange={(event) => update({ allowPaidFallback: event.target.checked })} /><span>允许自动付费 fallback</span></label>
+      <label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={draft.sessionCacheAffinity} disabled={readOnly} onChange={(event) => update({ sessionCacheAffinity: event.target.checked })} /><span>会话 Prompt Cache 亲和</span></label>
+      <label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={draft.notifyOnSwitch} disabled={readOnly} onChange={(event) => update({ notifyOnSwitch: event.target.checked })} /><span>切换/升级时输出提示</span></label>
+      <Field label="预算超限动作" hint="超出日 Token 预算时的行为"><select value={draft.budgetAction} disabled={readOnly} onChange={(event) => update({ budgetAction: event.target.value as BudgetAction })}><option value="block">block（拦截并回退）</option><option value="warn">warn（仅告警）</option></select></Field>
       <Field label="瞬态失败阈值" hint="同一 source route 累积到此次数才冷却"><input type="number" min="1" value={draft.transientFailureThreshold} disabled={readOnly} onChange={numeric((value) => update({ transientFailureThreshold: value }))} /></Field>
       <Field label="冷却时间" hint="毫秒"><input type="number" min="1" value={draft.cooldownMs} disabled={readOnly} onChange={numeric((value) => update({ cooldownMs: value }))} /></Field>
       <Field label="Ledger 保留" hint="最近路由决策条数"><input type="number" min="1" value={draft.ledgerLimit} disabled={readOnly} onChange={numeric((value) => update({ ledgerLimit: value }))} /></Field>
+      <Field label="预算时区" hint="IANA 时区名"><input value={draft.budgetTimezone} placeholder="UTC / Asia/Shanghai" disabled={readOnly} onChange={(event) => update({ budgetTimezone: event.target.value })} /></Field>
+      <Field label="预算持久化路径" hint="可选 JSONL 文件路径"><input value={draft.persistence?.path ?? ''} placeholder="可选 JSONL 文件路径" disabled={readOnly} onChange={(event) => { const nextPath = event.target.value; if (nextPath.trim() === '') { const next = { ...draft }; delete next.persistence; setDraft(next) } else update({ persistence: { path: nextPath } }) }} /></Field>
+    </div>
+    <div className="quota-budget-section">
+      <div className="quota-budget-header">
+        <div><strong>日 Token 预算 (dailyTokenBudget)</strong><p style={styles.small}>按 sourceId 或 tier 限制每日 input + output Token 上限（0 表示禁止自动选择）。</p></div>
+        <Button disabled={readOnly || draft.dailyTokenBudget[''] !== undefined} onClick={() => update({ dailyTokenBudget: { ...draft.dailyTokenBudget, '': 100_000 } })}>添加预算</Button>
+      </div>
+      {Object.entries(draft.dailyTokenBudget).length === 0 ? <p style={styles.small}>未配置日 Token 预算。</p> : Object.entries(draft.dailyTokenBudget).map(([budgetKey, budgetLimit], rowIndex) => <div className="quota-budget-row" key={rowIndex}>
+        <input aria-label={`预算 Key ${rowIndex + 1}`} placeholder="sourceId 或 tier（如 free）" value={budgetKey} disabled={readOnly} onChange={(event) => { const entries = Object.entries(draft.dailyTokenBudget).map(([k, v], i) => i === rowIndex ? [event.target.value, v] as const : [k, v] as const); update({ dailyTokenBudget: Object.fromEntries(entries) }) }} />
+        <input aria-label={`预算上限 ${rowIndex + 1}`} type="number" min="0" value={budgetLimit} disabled={readOnly} onChange={(event) => { const entries = Object.entries(draft.dailyTokenBudget).map(([k, v], i) => i === rowIndex ? [k, Number(event.target.value)] as const : [k, v] as const); update({ dailyTokenBudget: Object.fromEntries(entries) }) }} />
+        <Button variant="danger" disabled={readOnly} onClick={() => { const entries = Object.entries(draft.dailyTokenBudget).filter((_, i) => i !== rowIndex); update({ dailyTokenBudget: Object.fromEntries(entries) }) }}>删除</Button>
+      </div>)}
     </div></section>
 
     <section className="quota-editor-card" style={styles.editorCard}><header className="quota-card-header" style={styles.cardHeader}><div><p style={styles.eyebrow}>GLOBAL SOURCE ORDER</p><h2>来源优先级</h2><p style={styles.small}>数字越小越优先。tier 只是你的成本/用途标签，绝不改变排序，也不保证真实价格或余额。</p></div><Button disabled={readOnly} onClick={() => { const priority = Math.max(0, ...draft.sources.map((source) => source.priority)) + 1; update({ sources: [...draft.sources, { id: '', provider: '', tier: 'subscription', priority, autoEligible: true }] }) }}>添加来源</Button></header>
-      <div className="quota-source-list" style={styles.list}>{prioritySources(draft.sources).map((source) => { const rawIndex = draft.sources.indexOf(source); const status = eligibility(source, draft.allowPaidFallback); const mapped = draft.profiles.filter((profile) => profile.modelBySource[source.id] !== undefined).length; return <article style={styles.sourceCard} key={`${source.id}-${rawIndex}`}><header style={styles.itemHeader}><div><Badge tone={status.tone}>{status.reason}</Badge><strong style={styles.rank}>#{source.priority}</strong><span>{source.id || '新来源'}</span></div><div style={styles.actions}><Button disabled={readOnly || rawIndex === 0} onClick={() => update({ sources: swap(draft.sources, rawIndex, rawIndex - 1).map((item, index) => ({ ...item, priority: index + 1 })) })}>↑</Button><Button disabled={readOnly || rawIndex === draft.sources.length - 1} onClick={() => update({ sources: swap(draft.sources, rawIndex, rawIndex + 1).map((item, index) => ({ ...item, priority: index + 1 })) })}>↓</Button><Button disabled={readOnly} onClick={() => removeSource(source)}>删除</Button></div></header><div className="quota-fields quota-source-fields" style={styles.fields}><Field label="来源 ID" hint="保存后为稳定映射 key"><input value={source.id} disabled={readOnly || source.id.trim() !== ''} onChange={(event) => updateSource(rawIndex, { id: event.target.value })} /></Field><Field label="DSH Provider" hint="读取本地 DSH Models 目录"><CatalogProviderSelect value={source.provider} catalog={catalog} disabled={readOnly} onChange={(provider) => updateSource(rawIndex, { provider })} /></Field><Field label="显示名称"><input value={source.name ?? ''} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { name: event.target.value })} /></Field><Field label="Tier"><select value={source.tier} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { tier: event.target.value as SourceTier })}>{SOURCE_TIERS.map((tier) => <option key={tier}>{tier}</option>)}</select></Field><Field label="Priority"><input type="number" min="1" value={source.priority} disabled={readOnly} onChange={numeric((value) => updateSource(rawIndex, { priority: value }))} /></Field><label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={source.enabled !== false} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { enabled: event.target.checked })} /><span>启用来源</span></label><label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={source.autoEligible !== false} disabled={readOnly || source.tier === 'manual' || source.tier === 'emergency'} onChange={(event) => updateSource(rawIndex, { autoEligible: event.target.checked })} /><span>允许自动候选</span></label></div><p style={styles.small}>映射到 {mapped} 个 profile · 运行时会进行 DSH native provider/model validation。</p></article>})}</div>
+      <div className="quota-source-list" style={styles.list}>{prioritySources(draft.sources).map((source) => { const rawIndex = draft.sources.indexOf(source); const status = eligibility(source, draft.allowPaidFallback); const mapped = draft.profiles.filter((profile) => profile.modelBySource[source.id] !== undefined).length; const schedulePreset = source.schedule?.preset; const scheduleAction = source.schedule?.action ?? 'deprioritize'; return <article style={styles.sourceCard} key={`${source.id}-${rawIndex}`}><header style={styles.itemHeader}><div style={styles.actions}><Badge tone={status.tone}>{status.reason}</Badge>{schedulePreset !== undefined && <Badge tone={scheduleAction === 'block' ? 'danger' : 'warning'}>{scheduleAction === 'block' ? '峰谷拦截' : '峰谷降权'}</Badge>}<strong style={styles.rank}>#{source.priority}</strong><span>{source.id || '新来源'}</span></div><div style={styles.actions}><Button disabled={readOnly || rawIndex === 0} onClick={() => update({ sources: swap(draft.sources, rawIndex, rawIndex - 1).map((item, index) => ({ ...item, priority: index + 1 })) })}>↑</Button><Button disabled={readOnly || rawIndex === draft.sources.length - 1} onClick={() => update({ sources: swap(draft.sources, rawIndex, rawIndex + 1).map((item, index) => ({ ...item, priority: index + 1 })) })}>↓</Button><Button disabled={readOnly} onClick={() => removeSource(source)}>删除</Button></div></header><div className="quota-fields quota-source-fields" style={styles.fields}><Field label="来源 ID" hint="保存后为稳定映射 key"><input value={source.id} disabled={readOnly || source.id.trim() !== ''} onChange={(event) => updateSource(rawIndex, { id: event.target.value })} /></Field><Field label="DSH Provider" hint="读取本地 DSH Models 目录"><CatalogProviderSelect value={source.provider} catalog={catalog} disabled={readOnly} onChange={(provider) => updateSource(rawIndex, { provider })} /></Field><Field label="显示名称"><input value={source.name ?? ''} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { name: event.target.value })} /></Field><Field label="Tier"><select value={source.tier} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { tier: event.target.value as SourceTier })}>{SOURCE_TIERS.map((tier) => <option key={tier}>{tier}</option>)}</select></Field><Field label="Priority"><input type="number" min="1" value={source.priority} disabled={readOnly} onChange={numeric((value) => updateSource(rawIndex, { priority: value }))} /></Field><Field label="峰谷调度"><select value={schedulePreset ?? ''} disabled={readOnly} onChange={(event) => { const preset = event.target.value as SchedulePreset | ''; if (preset === '') { const nextSchedule = source.schedule === undefined ? undefined : { ...source.schedule }; if (nextSchedule !== undefined) { delete nextSchedule.preset; delete nextSchedule.action } const nextSource = { ...source }; if (nextSchedule === undefined || (nextSchedule.windows === undefined && nextSchedule.holidays === undefined && nextSchedule.workdays === undefined && nextSchedule.peakPriority === undefined)) delete nextSource.schedule; else nextSource.schedule = nextSchedule; update({ sources: draft.sources.map((item, current) => current === rawIndex ? nextSource : item) }) } else { updateSource(rawIndex, { schedule: { ...source.schedule, preset, action: source.schedule?.action ?? 'deprioritize' } }) } }}><option value="">无</option><option value="cn-deepseek-peak">cn-deepseek-peak (工作日 09-12 &amp; 14-18)</option></select></Field>{schedulePreset !== undefined && <Field label="高峰动作"><select value={scheduleAction} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { schedule: { ...source.schedule, action: event.target.value as ScheduleAction } })}><option value="deprioritize">deprioritize（降权）</option><option value="block">block（拦截）</option></select></Field>}<label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={source.enabled !== false} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { enabled: event.target.checked })} /><span>启用来源</span></label><label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={source.autoEligible !== false} disabled={readOnly || source.tier === 'manual' || source.tier === 'emergency'} onChange={(event) => updateSource(rawIndex, { autoEligible: event.target.checked })} /><span>允许自动候选</span></label></div><p style={styles.small}>映射到 {mapped} 个 profile · 运行时会进行 DSH native provider/model validation。</p></article>})}</div>
     </section>
 
     <section className="quota-editor-card" style={styles.editorCard}><header className="quota-card-header" style={styles.cardHeader}><div><p style={styles.eyebrow}>TASK MODEL DECOMPOSITION</p><h2>任务 Profile</h2><p style={styles.small}>profile 顺序就是 first-match 顺序。把更具体的关键词放在更通用的 profile 前面。</p></div><Button disabled={readOnly} onClick={() => update({ profiles: [...draft.profiles, { id: '', keywords: [], modelBySource: {} }] })}>添加任务</Button></header>
-      {draft.profiles.map((profile, index) => <article style={styles.profileCard} key={`${profile.id}-${index}`}><header style={styles.itemHeader}><div><strong>#{index + 1} {profile.id || '新任务'}</strong>{profile.enabled === false && <Badge tone="muted">已禁用，不参与匹配</Badge>}</div><div style={styles.actions}><Button disabled={readOnly || index === 0} onClick={() => update({ profiles: swap(draft.profiles, index, index - 1) })}>↑</Button><Button disabled={readOnly || index === draft.profiles.length - 1} onClick={() => update({ profiles: swap(draft.profiles, index, index + 1) })}>↓</Button><Button disabled={readOnly} onClick={() => update({ profiles: draft.profiles.filter((_, current) => current !== index) })}>删除</Button></div></header><div className="quota-fields quota-profile-fields" style={styles.fields}><Field label="Profile ID"><input value={profile.id} disabled={readOnly} onChange={(event) => updateProfile(index, { id: event.target.value })} /></Field><Field label="关键词" hint="逗号分隔，任意命中"><input value={profile.keywords.join(', ')} disabled={readOnly} onChange={(event) => updateProfile(index, { keywords: event.target.value.split(',').map((value) => value.trim()).filter(Boolean) })} /></Field><Field label="默认 Reasoning Effort"><input value={profile.reasoningEffort ?? ''} placeholder="可选；由 DSH 校验" disabled={readOnly} onChange={(event) => { const profiles = draft.profiles.map((current, currentIndex) => { if (currentIndex !== index) return current; const next = { ...current }; if (event.target.value.trim() === '') delete next.reasoningEffort; else next.reasoningEffort = event.target.value; return next }); update({ profiles }) }} /></Field><label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={profile.enabled !== false} disabled={readOnly} onChange={(event) => updateProfile(index, { enabled: event.target.checked })} /><span>启用此 profile</span></label></div><div style={styles.mapping}><h3>此任务在每个来源使用的模型</h3>{prioritySources(draft.sources).map((source, sourceIndex) => { const fields = routeFields(profile.modelBySource[source.id]); const status = eligibility(source, draft.allowPaidFallback); return <div className="quota-mapping-row" style={styles.mappingRow} key={`${source.id}-${source.priority}-${sourceIndex}`}><div><strong>#{source.priority} {source.id}</strong><small>{source.provider} · {source.tier}</small></div><Field label={`${source.id} model / effort`}><CatalogModelPicker provider={source.provider} model={fields.model} effort={fields.reasoningEffort} catalog={catalog} disabled={readOnly} onChange={(model, effort) => { const mapping = { ...profile.modelBySource }; if (model.trim() === '') delete mapping[source.id]; else mapping[source.id] = routeValue(model, effort); updateProfile(index, { modelBySource: mapping }) }} /></Field><Badge tone={status.tone}>{status.automatic ? '自动' : '自动跳过'}</Badge></div>})}</div></article>)}
+      {draft.profiles.map((profile, index) => <article style={styles.profileCard} key={`${profile.id}-${index}`}><header style={styles.itemHeader}><div><strong>#{index + 1} {profile.id || '新任务'}</strong>{profile.enabled === false && <Badge tone="muted">已禁用，不参与匹配</Badge>}</div><div style={styles.actions}><Button disabled={readOnly || index === 0} onClick={() => update({ profiles: swap(draft.profiles, index, index - 1) })}>↑</Button><Button disabled={readOnly || index === draft.profiles.length - 1} onClick={() => update({ profiles: swap(draft.profiles, index, index + 1) })}>↓</Button><Button disabled={readOnly} onClick={() => update({ profiles: draft.profiles.filter((_, current) => current !== index) })}>删除</Button></div></header><div className="quota-fields quota-profile-fields" style={styles.fields}><Field label="Profile ID"><input value={profile.id} disabled={readOnly} onChange={(event) => updateProfile(index, { id: event.target.value })} /></Field><Field label="关键词" hint="逗号分隔，任意命中"><input value={profile.keywords.join(', ')} disabled={readOnly} onChange={(event) => updateProfile(index, { keywords: event.target.value.split(',').map((value) => value.trim()).filter(Boolean) })} /></Field><Field label="默认 Reasoning Effort"><input value={profile.reasoningEffort ?? ''} placeholder="可选；由 DSH 校验" disabled={readOnly} onChange={(event) => { const profiles = draft.profiles.map((current, currentIndex) => { if (currentIndex !== index) return current; const next = { ...current }; if (event.target.value.trim() === '') delete next.reasoningEffort; else next.reasoningEffort = event.target.value; return next }); update({ profiles }) }} /></Field><Field label="Cache 粘性"><select value={profile.sticky === undefined ? '' : profile.sticky ? 'true' : 'false'} disabled={readOnly} onChange={(event) => { const profiles = draft.profiles.map((current, currentIndex) => { if (currentIndex !== index) return current; const next = { ...current }; if (event.target.value === '') delete next.sticky; else next.sticky = event.target.value === 'true'; return next }); update({ profiles }) }}><option value="">继承全局</option><option value="true">强制开启</option><option value="false">强制关闭</option></select></Field><Field label="纵向升级目标"><select value={profile.escalateTo ?? ''} disabled={readOnly} onChange={(event) => { const target = event.target.value; const profiles = draft.profiles.map((current, currentIndex) => { if (currentIndex !== index) return current; const next = { ...current }; if (target === '') { delete next.escalateTo; delete next.escalateAfterFailures; delete next.escalateKeywords } else { next.escalateTo = target; if (next.escalateAfterFailures === undefined) next.escalateAfterFailures = 2 } return next }); update({ profiles }) }}><option value="">不升级</option>{draft.profiles.filter((candidate) => candidate.id.trim() !== '' && candidate.id !== profile.id).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.id}</option>)}{profile.escalateTo !== undefined && profile.escalateTo !== '' && !draft.profiles.some((candidate) => candidate.id === profile.escalateTo) && <option value={profile.escalateTo}>{profile.escalateTo}（不存在）</option>}</select></Field>{profile.escalateTo !== undefined && profile.escalateTo !== '' && <><Field label="失败升级阈值" hint="默认 2"><input type="number" min="1" value={profile.escalateAfterFailures ?? 2} disabled={readOnly} onChange={numeric((value) => updateProfile(index, { escalateAfterFailures: value }))} /></Field><Field label="升级关键词" hint="逗号分隔，立即升级"><input value={(profile.escalateKeywords ?? []).join(', ')} placeholder="如 architecture, refactor" disabled={readOnly} onChange={(event) => { const keywords = event.target.value.split(',').map((value) => value.trim()).filter(Boolean); const profiles = draft.profiles.map((current, currentIndex) => { if (currentIndex !== index) return current; const next = { ...current }; if (keywords.length === 0) delete next.escalateKeywords; else next.escalateKeywords = keywords; return next }); update({ profiles }) }} /></Field></>}<label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={profile.enabled !== false} disabled={readOnly} onChange={(event) => updateProfile(index, { enabled: event.target.checked })} /><span>启用此 profile</span></label></div><div style={styles.mapping}><h3>此任务在每个来源使用的模型</h3>{prioritySources(draft.sources).map((source, sourceIndex) => { const fields = routeFields(profile.modelBySource[source.id]); const status = eligibility(source, draft.allowPaidFallback); return <div className="quota-mapping-row" style={styles.mappingRow} key={`${source.id}-${source.priority}-${sourceIndex}`}><div><strong>#{source.priority} {source.id}</strong><small>{source.provider} · {source.tier}</small></div><Field label={`${source.id} model / effort`}><CatalogModelPicker provider={source.provider} model={fields.model} effort={fields.reasoningEffort} catalog={catalog} disabled={readOnly} onChange={(model, effort) => { const mapping = { ...profile.modelBySource }; if (model.trim() === '') delete mapping[source.id]; else mapping[source.id] = routeValue(model, effort); updateProfile(index, { modelBySource: mapping }) }} /></Field><Badge tone={status.tone}>{status.automatic ? '自动' : '自动跳过'}</Badge></div>})}</div></article>)}
     </section>
 
     <section className="quota-editor-card" style={styles.editorCard}><header className="quota-card-header" style={styles.cardHeader}><div><p style={styles.eyebrow}>EFFECTIVE FALLBACK CHAINS</p><h2>展开后的候选链</h2><p style={styles.small}>这是配置投影：它展示 priority + profile mapping 的结果，但不代表 DSH catalog 当前验证健康；请使用 <code>quota_router_status</code> 看运行时 cooldown、ledger 与 usage。</p></div></header>{chains.map(({ profile, candidates }, profileIndex) => <article style={styles.chainCard} key={`${profile.id}-${profileIndex}`}><header><strong>#{draft.profiles.indexOf(profile) + 1} {profile.id || '未命名任务'}</strong>{profile.enabled === false && <Badge tone="muted">不参与 first-match</Badge>}</header>{candidates.length === 0 ? <p style={styles.small}>没有映射来源。</p> : <ol>{candidates.map((candidate, candidateIndex) => <li key={`${candidate.source.id}-${candidateIndex}`}><code>{candidate.source.provider}/{candidate.model}{candidate.reasoningEffort === '' ? '' : ` (${candidate.reasoningEffort})`}</code><span>priority {candidate.source.priority} · {candidate.source.tier}</span><Badge tone={candidate.status.tone}>{candidate.status.reason}</Badge></li>)}</ol>}</article>)}</section>
@@ -279,16 +451,16 @@ export function QuotaRouterSettings({ catalog: catalogSource }: SettingsProps): 
 function Field({ label, hint, children }: { label: string; hint?: string; children: JSX.Element }): JSX.Element { return <label style={styles.field}><span>{label}</span>{children}{hint !== undefined && <small>{hint}</small>}</label> }
 
 const styles: Record<string, CSSProperties> = {
-  page: { maxWidth: 1240, margin: '0 auto', padding: 'clamp(16px, 3vw, 36px)', color: 'var(--dsh-fg, #1e293b)', fontFamily: 'ui-sans-serif, system-ui, sans-serif', background: 'var(--dsh-bg, transparent)' },
-  hero: { display: 'flex', gap: 28, justifyContent: 'space-between', alignItems: 'end', padding: '28px', borderRadius: 14, background: 'color-mix(in srgb, var(--dsh-panel, #fff) 92%, #dbeafe)', border: '1px solid color-mix(in srgb, var(--dsh-border, #d7dee8) 76%, #93c5fd)', marginBottom: 18, flexWrap: 'wrap' },
+  page: { width: '100%', minWidth: 0, maxWidth: 1240, margin: '0 auto', padding: 'clamp(16px, 3vw, 36px)', color: 'var(--dsh-fg, light-dark(#1e293b, #f1f5f9))', fontFamily: 'ui-sans-serif, system-ui, sans-serif', background: 'var(--dsh-bg, transparent)' },
+  hero: { display: 'flex', gap: 28, justifyContent: 'space-between', alignItems: 'end', padding: '28px', borderRadius: 14, background: 'color-mix(in srgb, var(--quota-surface, light-dark(#fff, #232324)) 92%, light-dark(#dbeafe, #1e3a8a))', border: '1px solid color-mix(in srgb, var(--quota-border, light-dark(#d7dee8, rgba(255, 255, 255, 0.14))) 76%, light-dark(#93c5fd, #3b82f6))', marginBottom: 18, flexWrap: 'wrap' },
   eyebrow: { letterSpacing: '.12em', fontWeight: 700, fontSize: 11, margin: 0, opacity: .65 }, title: { fontSize: 'clamp(30px, 5vw, 46px)', margin: '5px 0' }, subtitle: { maxWidth: 700, opacity: .8, margin: 0, lineHeight: 1.6 }, heroStats: { display: 'flex', gap: 18, flexWrap: 'wrap' },
-  card: { border: '1px solid var(--dsh-border, rgba(100,116,139,.28))', borderRadius: 14, padding: 'clamp(16px, 2.5vw, 26px)', background: 'var(--dsh-panel, rgba(255,255,255,.03))', margin: '18px 0', boxShadow: '0 5px 16px rgba(15,23,42,.04)' }, editorCard: { border: '1px solid var(--dsh-border, rgba(100,116,139,.22))', borderRadius: 12, padding: 'clamp(16px, 2.2vw, 22px)', background: 'var(--dsh-panel, #fff)', margin: 0, boxShadow: 'none' },
+  card: { border: '1px solid var(--dsh-border, light-dark(rgba(100,116,139,.28), rgba(255,255,255,.14)))', borderRadius: 14, padding: 'clamp(16px, 2.5vw, 26px)', background: 'var(--dsh-panel, light-dark(#ffffff, #232324))', margin: '18px 0', boxShadow: '0 5px 16px rgba(15,23,42,.04)' }, editorCard: { border: '1px solid var(--dsh-border, light-dark(rgba(100,116,139,.22), rgba(255,255,255,.14)))', borderRadius: 12, padding: 'clamp(16px, 2.2vw, 22px)', background: 'var(--quota-surface-muted, light-dark(#f8fafc, #1b1c1e))', margin: 0, boxShadow: 'none' },
   cardHeader: { display: 'flex', justifyContent: 'space-between', gap: 16, alignItems: 'start', flexWrap: 'wrap', marginBottom: 18 }, ownership: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 12, margin: '18px 0' },
   fields: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 14, alignItems: 'end' }, field: { display: 'grid', gap: 5, fontSize: 13, fontWeight: 650 }, ownershipTitle: { fontSize: 16, margin: '9px 0 4px' },
-  toggle: { display: 'flex', gap: 8, alignItems: 'center', minHeight: 36, fontSize: 14, fontWeight: 650 }, button: { border: '1px solid var(--dsh-border, #94a3b8)', background: 'var(--dsh-button, transparent)', color: 'inherit', borderRadius: 9, padding: '8px 13px', cursor: 'pointer', fontWeight: 700 }, primaryButton: { borderColor: '#2563eb', background: '#2563eb', color: '#fff' }, dangerButton: { borderColor: '#fecaca', background: '#fff7f7', color: '#b91c1c' }, disabled: { opacity: .45, cursor: 'not-allowed' }, actions: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
-  sourceCard: { borderTop: '1px solid var(--dsh-border, rgba(100,116,139,.28))', padding: '16px 0' }, profileCard: { borderTop: '1px solid var(--dsh-border, rgba(100,116,139,.28))', padding: '18px 0' }, itemHeader: { display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }, rank: { margin: '0 9px', color: '#6366f1' },
-  summaryList: { display: 'grid', gap: 0 }, summaryRow: { display: 'grid', gridTemplateColumns: 'minmax(150px,.7fr) minmax(0,2fr)', gap: 16, padding: '14px 0', borderTop: '1px solid var(--dsh-border, rgba(100,116,139,.28))', minWidth: 0 }, summaryChain: { minWidth: 0 }, summaryRoute: { display: 'inline-flex', gap: 7, alignItems: 'center', margin: '0 8px 6px 0', maxWidth: '100%' }, mapping: { marginTop: 18 }, mappingRow: { display: 'grid', gridTemplateColumns: 'minmax(150px,.8fr) minmax(0,1.2fr) auto', gap: 12, alignItems: 'center', borderTop: '1px dashed var(--dsh-border, rgba(100,116,139,.28))', padding: '12px 0' }, catalogFields: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(130px,.5fr)', gap: 8, minWidth: 0 }, chainCard: { borderTop: '1px solid var(--dsh-border, rgba(100,116,139,.28))', padding: '14px 0' },
-  badge: { display: 'inline-flex', width: 'fit-content', alignItems: 'center', borderRadius: 999, padding: '3px 8px', fontSize: 11, fontWeight: 750, whiteSpace: 'nowrap' }, safe: { color: '#047857', background: 'rgba(16,185,129,.14)' }, warning: { color: '#a16207', background: 'rgba(245,158,11,.16)' }, mutedBadge: { color: '#64748b', background: 'rgba(100,116,139,.14)' }, danger: { color: '#b91c1c', background: 'rgba(239,68,68,.14)' },
-  small: { fontSize: 12, opacity: .7, lineHeight: 1.5, margin: '4px 0' }, notice: { padding: '12px 14px', background: 'rgba(59,130,246,.13)', borderRadius: 10 }, paidAlert: { padding: '14px', borderRadius: 12, border: '1px solid rgba(245,158,11,.4)', background: 'rgba(245,158,11,.1)', margin: '16px 0' }, error: { padding: '12px 16px', borderRadius: 10, background: 'rgba(239,68,68,.1)', border: '1px solid rgba(239,68,68,.25)', margin: '14px 0' },
-  saveBar: { position: 'sticky', bottom: 12, zIndex: 4, display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap', padding: '12px 16px', border: '1px solid var(--dsh-border, #94a3b8)', borderRadius: 13, background: 'var(--dsh-panel, #fff)', boxShadow: '0 12px 28px rgba(15,23,42,.18)' }, overlay: { position: 'fixed', inset: 0, zIndex: 30, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(15,23,42,.5)' }, dialog: { maxWidth: 480, padding: 24, borderRadius: 16, background: 'var(--dsh-panel, #fff)', boxShadow: '0 24px 64px rgba(15,23,42,.35)' },
+  toggle: { display: 'flex', gap: 8, alignItems: 'center', minHeight: 36, fontSize: 14, fontWeight: 650 }, button: { border: '1px solid var(--dsh-border, light-dark(#94a3b8, rgba(255,255,255,.18)))', background: 'var(--dsh-button, transparent)', color: 'inherit', borderRadius: 9, padding: '8px 13px', cursor: 'pointer', fontWeight: 700 }, primaryButton: { borderColor: '#2563eb', background: '#2563eb', color: '#fff' }, dangerButton: { borderColor: 'light-dark(#fecaca, rgba(248, 113, 113, 0.35))', background: 'light-dark(#fff7f7, rgba(239, 68, 68, 0.14))', color: 'light-dark(#b91c1c, #fca5a5)' }, disabled: { opacity: .45, cursor: 'not-allowed' }, actions: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
+  sourceCard: { borderTop: '1px solid var(--dsh-border, light-dark(rgba(100,116,139,.28), rgba(255,255,255,.14)))', padding: '16px 0' }, profileCard: { borderTop: '1px solid var(--dsh-border, light-dark(rgba(100,116,139,.28), rgba(255,255,255,.14)))', padding: '18px 0' }, itemHeader: { display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }, rank: { margin: '0 9px', color: 'light-dark(#4f46e5, #818cf8)' },
+  summaryList: { display: 'grid', gap: 0 }, summaryRow: { display: 'grid', gridTemplateColumns: 'minmax(150px,.7fr) minmax(0,2fr)', gap: 16, padding: '14px 0', borderTop: '1px solid var(--dsh-border, light-dark(rgba(100,116,139,.28), rgba(255,255,255,.14)))', minWidth: 0 }, summaryChain: { minWidth: 0 }, summaryRoute: { display: 'inline-flex', gap: 7, alignItems: 'center', margin: '0 8px 6px 0', maxWidth: '100%' }, mapping: { marginTop: 18 }, mappingRow: { display: 'grid', gridTemplateColumns: 'minmax(150px,.8fr) minmax(0,1.2fr) auto', gap: 12, alignItems: 'center', borderTop: '1px dashed var(--dsh-border, light-dark(rgba(100,116,139,.28), rgba(255,255,255,.14)))', padding: '12px 0' }, catalogFields: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(130px,.5fr)', gap: 8, minWidth: 0 }, chainCard: { borderTop: '1px solid var(--dsh-border, light-dark(rgba(100,116,139,.28), rgba(255,255,255,.14)))', padding: '14px 0' },
+  badge: { display: 'inline-flex', width: 'fit-content', alignItems: 'center', borderRadius: 999, padding: '3px 8px', fontSize: 11, fontWeight: 750, whiteSpace: 'nowrap' }, safe: { color: 'light-dark(#047857, #6ee7b7)', background: 'light-dark(rgba(16,185,129,.14), rgba(16,185,129,.22))' }, warning: { color: 'light-dark(#a16207, #fcd34d)', background: 'light-dark(rgba(245,158,11,.16), rgba(245,158,11,.22))' }, mutedBadge: { color: 'light-dark(#475569, #cbd5e1)', background: 'light-dark(rgba(100,116,139,.14), rgba(148,163,184,.2))' }, danger: { color: 'light-dark(#b91c1c, #fca5a5)', background: 'light-dark(rgba(239,68,68,.14), rgba(239,68,68,.24))' },
+  small: { fontSize: 12, opacity: .7, lineHeight: 1.5, margin: '4px 0' }, notice: { padding: '12px 14px', background: 'light-dark(rgba(59,130,246,.13), rgba(59,130,246,.2))', border: '1px solid light-dark(rgba(59,130,246,.28), rgba(96,165,250,.35))', borderRadius: 10 }, paidAlert: { padding: '14px', borderRadius: 12, border: '1px solid light-dark(rgba(245,158,11,.4), rgba(251,191,36,.38))', background: 'light-dark(rgba(245,158,11,.1), rgba(245,158,11,.16))', margin: '16px 0' }, error: { padding: '12px 16px', borderRadius: 10, background: 'light-dark(rgba(239,68,68,.1), rgba(239,68,68,.16))', border: '1px solid light-dark(rgba(239,68,68,.25), rgba(248,113,113,.35))', margin: '14px 0' },
+  saveBar: { position: 'sticky', bottom: 12, zIndex: 4, display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap', padding: '12px 16px', border: '1px solid var(--dsh-border, light-dark(#94a3b8, rgba(255,255,255,.16)))', borderRadius: 13, background: 'var(--dsh-panel, light-dark(#fff, #232324))', boxShadow: '0 12px 28px rgba(15,23,42,.18)' }, overlay: { position: 'fixed', inset: 0, zIndex: 30, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(15,23,42,.5)' }, dialog: { maxWidth: 480, padding: 24, borderRadius: 16, background: 'var(--dsh-panel, light-dark(#fff, #232324))', color: 'var(--dsh-fg, light-dark(#172033, #f1f5f9))', border: '1px solid var(--dsh-border, light-dark(#d7dee8, rgba(255,255,255,.14)))', boxShadow: '0 24px 64px rgba(15,23,42,.35)' },
 }

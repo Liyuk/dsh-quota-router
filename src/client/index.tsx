@@ -9,7 +9,7 @@ import { RouteReceiptView } from './RouteReceiptView'
 import { QuotaRouterSettings, type SettingsCatalog } from './Settings'
 
 export const name = '@liyuk/dsh-quota-router/client'
-export const inject = ['slots', 'remote']
+export const inject = ['slots', 'remote', 'remote.llm']
 
 export function apply(ctx: ClientContext): void {
   let generation = 0

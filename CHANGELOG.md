@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-14
+
+### Added
+
+- Added v2.0 policy controls to the Web Settings UI (`sessionCacheAffinity`, `notifyOnSwitch`, `dailyTokenBudget`, `budgetAction`, `budgetTimezone`, `persistence.path`, per-source `schedule`, per-profile `sticky` and `escalateTo` / `escalateAfterFailures` / `escalateKeywords`).
+- Added `light-dark(...)` and host CSS variable theme compatibility across `Settings.tsx`, `SettingsStyles.ts`, and `RouteReceiptView.tsx`.
+
+### Fixed
+
+- Marked `Config` top-level fields `.volatile()` for DSH `0.3.0-rc.2` `SettingsForms` projection and added `unwrapVolatile()` / `unwrapConfig()` in `resolveConfig()` to unwrap Cordis/Schemastery volatile cells (fixes HTTP 503 on `/_dsh/quota-router/settings`).
+- Fixed Plugins page component configure `<main>` 72px flex collapse, button text wrapping, summary/chain spacing, single-column header alignment, and `remote.llm` client inject declaration.
+
 ## [2.0.0] - 2026-12-14
 
 ### Breaking / Compatibility
@@ -35,5 +47,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial v1.0.0 release: orthogonal source-chain × task profiles, per-turn route identity, health-aware cooldown/fallback, idempotent Route Receipts, subtask model leases, and DSH Settings Web UI.
 
+[2.0.1]: https://github.com/Liyuk/dsh-quota-router/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Liyuk/dsh-quota-router/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/Liyuk/dsh-quota-router/releases/tag/v1.0.0
