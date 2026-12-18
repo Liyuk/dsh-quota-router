@@ -7,6 +7,8 @@
 
 A policy-only multi-source model router for DeepSeek Harness.
 
+> **[Try it in your browser / 在线模拟器 → https://liyuk.github.io/dsh-quota-router/](https://liyuk.github.io/dsh-quota-router/)**
+
 **v2.0.0** upgrades the policy-only router for DSH `v0.2.3+ / v0.3.0` & React 19, adding peak-hour scheduling, session prompt-cache affinity, daily token budgets, and a bundled setup skill.
 
 ```bash
@@ -20,7 +22,8 @@ dsh plugin add @liyuk/dsh-quota-router
 - **DSH `v0.2.3+ / v0.3.0` & React 19 compatibility**: Updated peer dependencies, Web Settings UI bundle, and Cordis/DSH lifecycle integration.
 - **Bundled one-click setup skill (`configure-quota-router`)**: Guided skill that inspects your configured DSH providers, classifies cost tiers, and drafts a safe routing policy.
 - **Peak-hour / time-window scheduling (`sources[].schedule`)**: Built-in `cn-deepseek-peak` preset (Mon–Fri `09:00–12:00` & `14:00–18:00` `Asia/Shanghai`) plus custom time windows, `holidays` / `workdays` overrides, and `deprioritize` vs `block` actions.
-- **Prompt cache affinity (`sessionCacheAffinity` / `profiles[].sticky`)**: Pins a session+profile to its healthy route across turns to preserve KV/prompt cache hit rates, falling forward automatically on failure, cooldown, schedule block, or budget exhaustion.
+- **Prompt cache affinity (`sessionCacheAffinity` / `profiles[].sticky`)**: Pins a session+profile to its healthy route across turns to preserve KV/prompt cache hit rates, falling forward automatically on failure, cooldown, schedule block, or budget exhaustion. When `sticky` is active, sources with `sessionPinHeader` (default `'x-free-router-session'` for `free-best-router`) automatically forward a stable session-pinning header on primary LLM requests.
+- **402 / account-quota cooldowns (`stableCooldownMs`)**: Classifies HTTP 402, account-quota/billing errors, and 400 billing messages as `stable` failures with configurable cross-turn cooldown (`900000` ms default), while keeping 400 content refusals (`refused` receipt) from counting toward escalation.
 - **Daily token budget (`dailyTokenBudget`)**: Per-source or per-tier daily token caps with `budgetAction` (`block` or `warn`), `budgetTimezone` rollover, and optional JSONL persistence (`persistence.path`).
 - **Vertical capability escalation (`escalateTo`, `escalateAfterFailures`, `escalateKeywords`)**: Automatically escalate a profile to a higher-capability profile on repeated/exhausted failures or matching escalation keywords.
 - **`Retry-After`-aware adaptive cooldowns**: Honors upstream `Retry-After` / `retryAfterMs` hints (clamped to 5s–10m) when opening transient failure cooldowns.

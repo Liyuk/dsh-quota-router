@@ -20,7 +20,7 @@ A common setup combines:
 4. **Official `deepseek`** (`tier: paid`, `priority: 4`) — High-reliability metered API with:
    - `schedule.preset: cn-deepseek-peak` (`action: deprioritize`) to avoid CN weekday peak hours (`09:00–12:00` and `14:00–18:00 Asia/Shanghai`), while still allowing it off-peak or as a fallback.
    - `dailyTokenBudget` cap (`500000` tokens/day on `deepseek-official`) with `budgetTimezone: Asia/Shanghai` and JSONL persistence.
-5. **Prompt cache affinity** (`sessionCacheAffinity: true`) — Keeps a session pinned to the same healthy source across turns so KV/prompt caches stay warm, while allowing `quick` / one-off profiles to opt out (`sticky: false`).
+5. **Prompt cache affinity** (`sessionCacheAffinity: true`) — Keeps a session pinned to the same healthy source across turns so KV/prompt caches stay warm, while allowing `quick` / one-off profiles to opt out (`sticky: false`). For `free-best-router` sources, `sticky` profiles also automatically forward `x-free-router-session` (configurable via `sources[].sessionPinHeader`, or `""` to opt out) on primary LLM requests so upstream router pools can maintain session affinity.
 
 ### Copy-Pasteable YAML Configuration
 

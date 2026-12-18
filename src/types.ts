@@ -55,6 +55,8 @@ export interface SourceConfig {
   autoEligible?: boolean
   /** Optional peak-hour / time-window schedule for this source. */
   schedule?: SourceScheduleConfig
+  /** Optional HTTP header name used to forward a session-pinning identifier when sticky routing is active. */
+  sessionPinHeader?: string
 }
 
 /** A task profile maps each source to the model to use on that source. */
@@ -81,6 +83,7 @@ export interface QuotaRouterConfig {
   matchCase?: boolean
   transientFailureThreshold?: number
   cooldownMs?: number
+  stableCooldownMs?: number
   ledgerLimit?: number
   /** Explicitly permit automatic selection of sources marked paid. Defaults to false. */
   allowPaidFallback?: boolean
@@ -107,6 +110,7 @@ export interface ResolvedCandidate extends RouteTarget {
   priority: number
   autoEligible: boolean
   schedule?: SourceScheduleConfig
+  sessionPinHeader?: string
 }
 
 export interface ResolvedSource {
@@ -118,6 +122,7 @@ export interface ResolvedSource {
   enabled: boolean
   autoEligible: boolean
   schedule?: SourceScheduleConfig
+  sessionPinHeader?: string
 }
 
 export interface ResolvedProfile {
@@ -138,6 +143,7 @@ export interface ResolvedQuotaRouterConfig {
   matchCase: boolean
   transientFailureThreshold: number
   cooldownMs: number
+  stableCooldownMs: number
   ledgerLimit: number
   allowPaidFallback: boolean
   sessionCacheAffinity: boolean
@@ -209,7 +215,7 @@ export interface UsageTotals {
   reasoningTokens: number
 }
 
-export type RouteReceiptType = 'selected' | 'retried' | 'fallback' | 'cooldown' | 'completed' | 'failed' | 'escalated'
+export type RouteReceiptType = 'selected' | 'retried' | 'fallback' | 'cooldown' | 'completed' | 'failed' | 'refused' | 'escalated'
 
 export type ContextObservationStatus = 'unknown' | 'present' | 'absent'
 
@@ -272,6 +278,7 @@ export interface SessionReceiptSnapshot {
     escalations?: number
     completed: number
     failed: number
+    refusals?: number
   }
   usageByTier: Record<string, UsageTotals>
   completeness: 'complete-in-process' | 'truncated' | 'not-available'

@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - 2026-12-18
+
+### Added
+
+- Zero-CDN interactive routing simulator (`web/`, `docs/index.html` for GitHub Pages) with live candidate chain projection, state-machine trace, route receipt timeline, fault injection (including `402 / ACCOUNT_QUOTA` and `400 / CONTENT_REFUSED`), and YAML export.
+- `stableCooldownMs` global policy option (default `900000` ms = 15 min; `0` disables cross-turn cooldown) so stable quota/billing/auth failures cool down the failing route across turns while still falling back immediately within the turn.
+- Session-pin request header forwarding (`sources[].sessionPinHeader`, defaulting to `'x-free-router-session'` for `provider: 'free-best-router'`, `""` to opt out) via `llm-pi-ai/request-headers` for `sticky` profiles on non-auxiliary requests.
+- `refused` Route Receipt type and `summary.refusals` counter in `projectSessionReceipt` for content-policy / safety-filter refusals (`CONTENT_REFUSED`, `CONTENT_FILTER`, or 400 / `INVALID_REQUEST` content-policy messages).
+- Web Settings UI controls for `stableCooldownMs` and per-source `sessionPinHeader`.
+
+### Fixed
+
+- Classified HTTP `402`, `ACCOUNT_QUOTA`, `ACCOUNT_SIGN_IN_REQUIRED`, `ACCOUNT_TOKEN_INVALID`, `HTTP_402`, `PAYMENT_REQUIRED`, `BILLING`, and 400 / `INVALID_REQUEST` billing/quota messages (`credit balance is too low`, `insufficient balance`, `insufficient_quota`) as `stable` failures.
+- Fixed escalation failure-count bug: `other` failures (such as 400 content refusals) no longer increment `state.failures` toward `escalateAfterFailures`.
+- Upgraded DSH devDependencies to `0.3.0-rc.4` (keeping `@deepseek-ai/dsh-client-runtime` at `0.1.1-rc.2`).
+
 ## [2.0.1] - 2026-12-14
 
 ### Added
@@ -47,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial v1.0.0 release: orthogonal source-chain × task profiles, per-turn route identity, health-aware cooldown/fallback, idempotent Route Receipts, subtask model leases, and DSH Settings Web UI.
 
+[2.0.2]: https://github.com/Liyuk/dsh-quota-router/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/Liyuk/dsh-quota-router/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Liyuk/dsh-quota-router/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/Liyuk/dsh-quota-router/releases/tag/v1.0.0

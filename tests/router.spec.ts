@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolveConfig } from '../src/config.ts'
-import { classifyFailure, initialDecision, matchProfile, nextDecision, routeKey } from '../src/router.ts'
+import { classifyFailure, initialDecision, isRefusalFailure, matchProfile, nextDecision, routeKey } from '../src/router.ts'
 
 const config = resolveConfig({
   sources: [
@@ -158,6 +158,48 @@ describe('quota source-chain routing (sources + modelBySource)', () => {
     expect(classifyFailure({ code: 'INVALID_REQUEST', status: 400 })).toBe('other')
     expect(classifyFailure({ code: 'INVALID_REQUEST', status: 400, message: 'No allowed models are available for this request' })).toBe('other')
     expect(classifyFailure({ code: 'CONTEXT_WINDOW_EXCEEDED' })).toBe('other')
+  })
+
+  it('classifies 402, account quota/billing codes, and 400 billing messages as stable', () => {
+    expect(classifyFailure({ status: 402 })).toBe('stable')
+    expect(classifyFailure({ code: 'HTTP_402' })).toBe('stable')
+    expect(classifyFailure({ code: 'ACCOUNT_QUOTA' })).toBe('stable')
+    expect(classifyFailure({ code: 'ACCOUNT_SIGN_IN_REQUIRED' })).toBe('stable')
+    expect(classifyFailure({ code: 'ACCOUNT_TOKEN_INVALID' })).toBe('stable')
+    expect(classifyFailure({ code: 'PAYMENT_REQUIRED' })).toBe('stable')
+    expect(classifyFailure({ code: 'BILLING' })).toBe('stable')
+    expect(classifyFailure({ code: 'INVALID_REQUEST', message: 'Your credit balance is too low to access the API.' })).toBe('stable')
+    expect(classifyFailure({ status: 400, message: 'Insufficient balance in account' })).toBe('stable')
+    expect(classifyFailure({ status: 400, message: 'insufficient_quota for project' })).toBe('stable')
+  })
+
+  it('detects content refusal failures via isRefusalFailure while classifying them as other', () => {
+    const refusedCode = { code: 'CONTENT_REFUSED', status: 400 }
+    const filterCode = { code: 'CONTENT_FILTER' }
+    const policy400 = { status: 400, message: 'Blocked by content policy filter' }
+    const safetyInvalid = { code: 'INVALID_REQUEST', message: 'Rejected by safety_system' }
+    const normal400 = { status: 400, message: 'Malformed JSON body' }
+
+    expect(isRefusalFailure(refusedCode)).toBe(true)
+    expect(isRefusalFailure(filterCode)).toBe(true)
+    expect(isRefusalFailure(policy400)).toBe(true)
+    expect(isRefusalFailure(safetyInvalid)).toBe(true)
+    expect(isRefusalFailure(normal400)).toBe(false)
+
+    expect(classifyFailure(refusedCode)).toBe('other')
+    expect(classifyFailure(filterCode)).toBe('other')
+    expect(classifyFailure(policy400)).toBe('other')
+    expect(classifyFailure(safetyInvalid)).toBe('other')
+  })
+
+  it('resolves stableCooldownMs with 900_000 default, allows 0, and rejects negative', () => {
+    const base = {
+      sources: [{ id: 's1', provider: 'p1', tier: 'free' as const, priority: 1 }],
+      profiles: [{ id: 'p', keywords: ['x'], modelBySource: { s1: 'm1' } }],
+    }
+    expect(resolveConfig(base).stableCooldownMs).toBe(900_000)
+    expect(resolveConfig({ ...base, stableCooldownMs: 0 }).stableCooldownMs).toBe(0)
+    expect(() => resolveConfig({ ...base, stableCooldownMs: -1 })).toThrow('stableCooldownMs')
   })
 
   it('rejects manual and emergency sources from auto routing', () => {

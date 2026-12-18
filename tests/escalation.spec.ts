@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { resolveConfig } from '../src/config.ts'
 import { apply } from '../src/index.ts'
 import { projectSessionReceipt } from '../src/receipt-projection.ts'
+import { installQuotaRouterWeb } from '../src/web.ts'
 import { resolveCooldownMs } from '../src/router.ts'
 import type { RouteReceipt } from '../src/types.ts'
 
@@ -326,6 +327,7 @@ describe('runtime vertical escalation and switch notice', () => {
   it('respects allowPaidFallback: false and dailyTokenBudget on escalated target profile', async () => {
     const harness = createHarness({
       allowPaidFallback: false,
+      stableCooldownMs: 0,
       dailyTokenBudget: { sub: 100 },
       sources: [
         { id: 'free', provider: 'free-p', tier: 'free', priority: 1 },
@@ -436,5 +438,134 @@ describe('projectSessionReceipt escalations summary', () => {
     })
     expect(projected.summary.escalations).toBe(1)
     expect(projected.turns[0]?.status).toBe('fallback')
+  })
+})
+
+describe('stableCooldownMs and refusal receipt / escalation bugfix', () => {
+  it('opens cross-turn cooldown on 402 / ACCOUNT_QUOTA when stableCooldownMs > 0', async () => {
+    const harness = createHarness({
+      stableCooldownMs: 900_000,
+      sources: [
+        { id: 'free', provider: 'free-p', tier: 'free', priority: 1 },
+        { id: 'sub', provider: 'sub-p', tier: 'subscription', priority: 2 },
+      ],
+      profiles: [
+        { id: 'coding', keywords: ['bug'], modelBySource: { free: 'm1', sub: 'm2' } },
+      ],
+    })
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+
+    await startTurn(harness, 1, 'fix bug')
+    expect(harness.requestConfig).toMatchObject({ provider: 'free-p', model: 'm1' })
+
+    const retry = await harness.handlers.get('agent/request-error')!(
+      { agent: harness.agent, turn: 1, provider: 'free-p', failure: { code: 'ACCOUNT_QUOTA', status: 402 } },
+      () => ({ kind: 'pass' }),
+    )
+    expect(retry).toEqual({ kind: 'retry' })
+    expect(harness.requestConfig).toMatchObject({ provider: 'sub-p', model: 'm2' })
+
+    const status1 = await harness.tool.execute({})
+    expect(status1.cooldowns).toHaveLength(1)
+
+    // Turn 2 should skip free-p because it is in stable cooldown
+    await startTurn(harness, 2, 'fix another bug')
+    expect(harness.requestConfig).toMatchObject({ provider: 'sub-p', model: 'm2' })
+
+    dispose()
+  })
+
+  it('disables cross-turn cooldown for stable failures when stableCooldownMs is 0', async () => {
+    const harness = createHarness({
+      stableCooldownMs: 0,
+      sources: [
+        { id: 'free', provider: 'free-p', tier: 'free', priority: 1 },
+        { id: 'sub', provider: 'sub-p', tier: 'subscription', priority: 2 },
+      ],
+      profiles: [
+        { id: 'coding', keywords: ['bug'], modelBySource: { free: 'm1', sub: 'm2' } },
+      ],
+    })
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+
+    await startTurn(harness, 1, 'fix bug')
+    await harness.handlers.get('agent/request-error')!(
+      { agent: harness.agent, turn: 1, provider: 'free-p', failure: { status: 402, message: 'credit balance is too low' } },
+      () => ({ kind: 'pass' }),
+    )
+    expect(harness.requestConfig).toMatchObject({ provider: 'sub-p', model: 'm2' })
+
+    const status1 = await harness.tool.execute({})
+    expect(status1.cooldowns).toHaveLength(0)
+
+    // Turn 2 still tries free-p first when stableCooldownMs is 0
+    await startTurn(harness, 2, 'fix another bug')
+    expect(harness.requestConfig).toMatchObject({ provider: 'free-p', model: 'm1' })
+
+    dispose()
+  })
+
+  it('emits refused receipt and does not increment state.failures on 400 content refusal', async () => {
+    const harness = createHarness({
+      transientFailureThreshold: 3,
+      sources: [
+        { id: 'free', provider: 'free-p', tier: 'free', priority: 1 },
+        { id: 'sub', provider: 'sub-p', tier: 'subscription', priority: 2 },
+      ],
+      profiles: [
+        {
+          id: 'coding',
+          keywords: ['bug'],
+          escalateTo: 'hard-coding',
+          escalateAfterFailures: 2,
+          modelBySource: { free: 'm1', sub: 'm2' },
+        },
+        {
+          id: 'hard-coding',
+          keywords: ['deadlock'],
+          modelBySource: { sub: 'm3' },
+        },
+      ],
+    })
+
+    const dispose = apply(harness.ctx, {})
+    await flushed()
+
+    await startTurn(harness, 1, 'fix bug')
+    expect(harness.requestConfig).toMatchObject({ provider: 'free-p', model: 'm1' })
+
+    // 1. 400 content refusal -> other, should NOT increment state.failures, emits refused receipt
+    const res1 = await harness.handlers.get('agent/request-error')!(
+      { agent: harness.agent, turn: 1, provider: 'free-p', failure: { code: 'CONTENT_REFUSED', status: 400 } },
+      () => ({ kind: 'pass' }),
+    )
+    expect(res1).toEqual({ kind: 'pass' })
+    expect(harness.requestConfig).toMatchObject({ provider: 'free-p', model: 'm1' })
+
+    // 2. Single 429 -> state.failures becomes 1 (< escalateAfterFailures: 2), should NOT escalate
+    const res2 = await harness.handlers.get('agent/request-error')!(
+      { agent: harness.agent, turn: 1, provider: 'free-p', failure: { code: 'RATE_LIMIT', status: 429 } },
+      () => ({ kind: 'pass' }),
+    )
+    expect(res2).toEqual({ kind: 'pass' })
+    expect(harness.requestConfig).toMatchObject({ provider: 'free-p', model: 'm1' })
+
+    const status = await harness.tool.execute({})
+    const receipts: RouteReceipt[] = status.ledger.receipts.receipts
+    expect(receipts.some((r) => r.eventType === 'refused')).toBe(true)
+
+    const projected = projectSessionReceipt({
+      sessionId: 'session-1',
+      receipts,
+      usageByTier: {},
+      droppedReceipts: 0,
+      deduplicated: 0,
+      conflicts: 0,
+    })
+    expect(projected.summary.refusals).toBe(1)
+
+    dispose()
   })
 })

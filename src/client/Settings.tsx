@@ -21,13 +21,14 @@ export type SourceScheduleConfig = {
 }
 
 type ModelRouteConfig = { model: string; reasoningEffort?: string }
-export type SourceConfig = { id: string; provider: string; name?: string; tier: SourceTier; priority: number; enabled?: boolean; autoEligible?: boolean; schedule?: SourceScheduleConfig }
+export type SourceConfig = { id: string; provider: string; name?: string; tier: SourceTier; priority: number; enabled?: boolean; autoEligible?: boolean; schedule?: SourceScheduleConfig; sessionPinHeader?: string }
 export type ProfileConfig = { id: string; enabled?: boolean; keywords: string[]; reasoningEffort?: string; modelBySource: Record<string, string | ModelRouteConfig>; sticky?: boolean; escalateTo?: string; escalateAfterFailures?: number; escalateKeywords?: string[] }
 export type QuotaRouterConfig = {
   enabled?: boolean
   matchCase?: boolean
   transientFailureThreshold?: number
   cooldownMs?: number
+  stableCooldownMs?: number
   ledgerLimit?: number
   allowPaidFallback?: boolean
   sessionCacheAffinity?: boolean
@@ -53,6 +54,7 @@ export type Draft = Required<Pick<
   | 'matchCase'
   | 'transientFailureThreshold'
   | 'cooldownMs'
+  | 'stableCooldownMs'
   | 'ledgerLimit'
   | 'allowPaidFallback'
   | 'sessionCacheAffinity'
@@ -77,6 +79,7 @@ export function normalizeConfig(config: QuotaRouterConfig): Draft {
     matchCase: config.matchCase === true,
     transientFailureThreshold: config.transientFailureThreshold ?? 2,
     cooldownMs: config.cooldownMs ?? 60_000,
+    stableCooldownMs: config.stableCooldownMs ?? 900_000,
     ledgerLimit: config.ledgerLimit ?? 200,
     allowPaidFallback: config.allowPaidFallback === true,
     sessionCacheAffinity: config.sessionCacheAffinity === true,
@@ -100,6 +103,7 @@ export function trimConfig(draft: Draft): Draft {
       ...(source.name?.trim() ? { name: source.name.trim() } : {}),
       ...(source.enabled === undefined ? {} : { enabled: source.enabled }),
       ...(source.autoEligible === undefined ? {} : { autoEligible: source.autoEligible }),
+      ...(source.sessionPinHeader === undefined ? {} : { sessionPinHeader: source.sessionPinHeader.trim() === '' ? '' : source.sessionPinHeader.trim().toLowerCase() }),
     }
     if (source.schedule !== undefined) {
       const schedule = { ...source.schedule }
@@ -175,6 +179,9 @@ export function configErrors(draft: Draft): string[] {
     sourceIds.add(source.id)
     if (source.provider === '') errors.push(`来源 ${source.id || index + 1} 缺少 DSH provider ID`)
     if (!Number.isSafeInteger(source.priority) || source.priority < 1) errors.push(`来源 ${source.id || index + 1} 的优先级必须是正整数`)
+    if (source.sessionPinHeader !== undefined && source.sessionPinHeader !== '' && !/^[A-Za-z0-9-]+$/.test(source.sessionPinHeader)) {
+      errors.push(`来源 ${source.id || index + 1} 的 Session Pin Header 只能包含字母、数字和连字符`)
+    }
     if (priorities.has(source.priority)) errors.push(`优先级 ${source.priority} 重复；请明确排序`)
     priorities.add(source.priority)
   }
@@ -230,6 +237,7 @@ export function configErrors(draft: Draft): string[] {
   }
   if (!Number.isSafeInteger(config.transientFailureThreshold) || config.transientFailureThreshold < 1) errors.push('瞬态失败阈值必须是正整数')
   if (!Number.isFinite(config.cooldownMs) || config.cooldownMs < 1) errors.push('冷却时间必须大于 0')
+  if (!Number.isFinite(config.stableCooldownMs) || config.stableCooldownMs < 0) errors.push('稳定失败冷却时间不能小于 0')
   if (!Number.isSafeInteger(config.ledgerLimit) || config.ledgerLimit < 1) errors.push('Ledger 条数必须是正整数')
   return errors
 }
@@ -255,6 +263,7 @@ export function changedUserConfig(snapshot: Snapshot, draft: Draft): QuotaRouter
     'matchCase',
     'transientFailureThreshold',
     'cooldownMs',
+    'stableCooldownMs',
     'ledgerLimit',
     'allowPaidFallback',
     'sessionCacheAffinity',
@@ -412,6 +421,7 @@ export function QuotaRouterSettings({ catalog: catalogSource }: SettingsProps): 
       <Field label="预算超限动作" hint="超出日 Token 预算时的行为"><select value={draft.budgetAction} disabled={readOnly} onChange={(event) => update({ budgetAction: event.target.value as BudgetAction })}><option value="block">block（拦截并回退）</option><option value="warn">warn（仅告警）</option></select></Field>
       <Field label="瞬态失败阈值" hint="同一 source route 累积到此次数才冷却"><input type="number" min="1" value={draft.transientFailureThreshold} disabled={readOnly} onChange={numeric((value) => update({ transientFailureThreshold: value }))} /></Field>
       <Field label="冷却时间" hint="毫秒"><input type="number" min="1" value={draft.cooldownMs} disabled={readOnly} onChange={numeric((value) => update({ cooldownMs: value }))} /></Field>
+      <Field label="稳定失败冷却时间" hint="毫秒，0 表示禁用跨轮冷却"><input type="number" min="0" value={draft.stableCooldownMs} disabled={readOnly} onChange={numeric((value) => update({ stableCooldownMs: value }))} /></Field>
       <Field label="Ledger 保留" hint="最近路由决策条数"><input type="number" min="1" value={draft.ledgerLimit} disabled={readOnly} onChange={numeric((value) => update({ ledgerLimit: value }))} /></Field>
       <Field label="预算时区" hint="IANA 时区名"><input value={draft.budgetTimezone} placeholder="UTC / Asia/Shanghai" disabled={readOnly} onChange={(event) => update({ budgetTimezone: event.target.value })} /></Field>
       <Field label="预算持久化路径" hint="可选 JSONL 文件路径"><input value={draft.persistence?.path ?? ''} placeholder="可选 JSONL 文件路径" disabled={readOnly} onChange={(event) => { const nextPath = event.target.value; if (nextPath.trim() === '') { const next = { ...draft }; delete next.persistence; setDraft(next) } else update({ persistence: { path: nextPath } }) }} /></Field>
@@ -429,7 +439,7 @@ export function QuotaRouterSettings({ catalog: catalogSource }: SettingsProps): 
     </div></section>
 
     <section className="quota-editor-card" style={styles.editorCard}><header className="quota-card-header" style={styles.cardHeader}><div><p style={styles.eyebrow}>GLOBAL SOURCE ORDER</p><h2>来源优先级</h2><p style={styles.small}>数字越小越优先。tier 只是你的成本/用途标签，绝不改变排序，也不保证真实价格或余额。</p></div><Button disabled={readOnly} onClick={() => { const priority = Math.max(0, ...draft.sources.map((source) => source.priority)) + 1; update({ sources: [...draft.sources, { id: '', provider: '', tier: 'subscription', priority, autoEligible: true }] }) }}>添加来源</Button></header>
-      <div className="quota-source-list" style={styles.list}>{prioritySources(draft.sources).map((source) => { const rawIndex = draft.sources.indexOf(source); const status = eligibility(source, draft.allowPaidFallback); const mapped = draft.profiles.filter((profile) => profile.modelBySource[source.id] !== undefined).length; const schedulePreset = source.schedule?.preset; const scheduleAction = source.schedule?.action ?? 'deprioritize'; return <article style={styles.sourceCard} key={`${source.id}-${rawIndex}`}><header style={styles.itemHeader}><div style={styles.actions}><Badge tone={status.tone}>{status.reason}</Badge>{schedulePreset !== undefined && <Badge tone={scheduleAction === 'block' ? 'danger' : 'warning'}>{scheduleAction === 'block' ? '峰谷拦截' : '峰谷降权'}</Badge>}<strong style={styles.rank}>#{source.priority}</strong><span>{source.id || '新来源'}</span></div><div style={styles.actions}><Button disabled={readOnly || rawIndex === 0} onClick={() => update({ sources: swap(draft.sources, rawIndex, rawIndex - 1).map((item, index) => ({ ...item, priority: index + 1 })) })}>↑</Button><Button disabled={readOnly || rawIndex === draft.sources.length - 1} onClick={() => update({ sources: swap(draft.sources, rawIndex, rawIndex + 1).map((item, index) => ({ ...item, priority: index + 1 })) })}>↓</Button><Button disabled={readOnly} onClick={() => removeSource(source)}>删除</Button></div></header><div className="quota-fields quota-source-fields" style={styles.fields}><Field label="来源 ID" hint="保存后为稳定映射 key"><input value={source.id} disabled={readOnly || source.id.trim() !== ''} onChange={(event) => updateSource(rawIndex, { id: event.target.value })} /></Field><Field label="DSH Provider" hint="读取本地 DSH Models 目录"><CatalogProviderSelect value={source.provider} catalog={catalog} disabled={readOnly} onChange={(provider) => updateSource(rawIndex, { provider })} /></Field><Field label="显示名称"><input value={source.name ?? ''} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { name: event.target.value })} /></Field><Field label="Tier"><select value={source.tier} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { tier: event.target.value as SourceTier })}>{SOURCE_TIERS.map((tier) => <option key={tier}>{tier}</option>)}</select></Field><Field label="Priority"><input type="number" min="1" value={source.priority} disabled={readOnly} onChange={numeric((value) => updateSource(rawIndex, { priority: value }))} /></Field><Field label="峰谷调度"><select value={schedulePreset ?? ''} disabled={readOnly} onChange={(event) => { const preset = event.target.value as SchedulePreset | ''; if (preset === '') { const nextSchedule = source.schedule === undefined ? undefined : { ...source.schedule }; if (nextSchedule !== undefined) { delete nextSchedule.preset; delete nextSchedule.action } const nextSource = { ...source }; if (nextSchedule === undefined || (nextSchedule.windows === undefined && nextSchedule.holidays === undefined && nextSchedule.workdays === undefined && nextSchedule.peakPriority === undefined)) delete nextSource.schedule; else nextSource.schedule = nextSchedule; update({ sources: draft.sources.map((item, current) => current === rawIndex ? nextSource : item) }) } else { updateSource(rawIndex, { schedule: { ...source.schedule, preset, action: source.schedule?.action ?? 'deprioritize' } }) } }}><option value="">无</option><option value="cn-deepseek-peak">cn-deepseek-peak (工作日 09-12 &amp; 14-18)</option></select></Field>{schedulePreset !== undefined && <Field label="高峰动作"><select value={scheduleAction} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { schedule: { ...source.schedule, action: event.target.value as ScheduleAction } })}><option value="deprioritize">deprioritize（降权）</option><option value="block">block（拦截）</option></select></Field>}<label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={source.enabled !== false} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { enabled: event.target.checked })} /><span>启用来源</span></label><label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={source.autoEligible !== false} disabled={readOnly || source.tier === 'manual' || source.tier === 'emergency'} onChange={(event) => updateSource(rawIndex, { autoEligible: event.target.checked })} /><span>允许自动候选</span></label></div><p style={styles.small}>映射到 {mapped} 个 profile · 运行时会进行 DSH native provider/model validation。</p></article>})}</div>
+      <div className="quota-source-list" style={styles.list}>{prioritySources(draft.sources).map((source) => { const rawIndex = draft.sources.indexOf(source); const status = eligibility(source, draft.allowPaidFallback); const mapped = draft.profiles.filter((profile) => profile.modelBySource[source.id] !== undefined).length; const schedulePreset = source.schedule?.preset; const scheduleAction = source.schedule?.action ?? 'deprioritize'; return <article style={styles.sourceCard} key={`${source.id}-${rawIndex}`}><header style={styles.itemHeader}><div style={styles.actions}><Badge tone={status.tone}>{status.reason}</Badge>{schedulePreset !== undefined && <Badge tone={scheduleAction === 'block' ? 'danger' : 'warning'}>{scheduleAction === 'block' ? '峰谷拦截' : '峰谷降权'}</Badge>}<strong style={styles.rank}>#{source.priority}</strong><span>{source.id || '新来源'}</span></div><div style={styles.actions}><Button disabled={readOnly || rawIndex === 0} onClick={() => update({ sources: swap(draft.sources, rawIndex, rawIndex - 1).map((item, index) => ({ ...item, priority: index + 1 })) })}>↑</Button><Button disabled={readOnly || rawIndex === draft.sources.length - 1} onClick={() => update({ sources: swap(draft.sources, rawIndex, rawIndex + 1).map((item, index) => ({ ...item, priority: index + 1 })) })}>↓</Button><Button disabled={readOnly} onClick={() => removeSource(source)}>删除</Button></div></header><div className="quota-fields quota-source-fields" style={styles.fields}><Field label="来源 ID" hint="保存后为稳定映射 key"><input value={source.id} disabled={readOnly || source.id.trim() !== ''} onChange={(event) => updateSource(rawIndex, { id: event.target.value })} /></Field><Field label="DSH Provider" hint="读取本地 DSH Models 目录"><CatalogProviderSelect value={source.provider} catalog={catalog} disabled={readOnly} onChange={(provider) => updateSource(rawIndex, { provider })} /></Field><Field label="显示名称"><input value={source.name ?? ''} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { name: event.target.value })} /></Field><Field label="Tier"><select value={source.tier} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { tier: event.target.value as SourceTier })}>{SOURCE_TIERS.map((tier) => <option key={tier}>{tier}</option>)}</select></Field><Field label="Priority"><input type="number" min="1" value={source.priority} disabled={readOnly} onChange={numeric((value) => updateSource(rawIndex, { priority: value }))} /></Field><Field label="Session Pin Header" hint="粘性路由转发的 Header（留空可禁用默认）"><input value={source.sessionPinHeader ?? ''} placeholder={source.provider === 'free-best-router' ? 'x-free-router-session（默认）' : '可选'} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { sessionPinHeader: event.target.value })} /></Field><Field label="峰谷调度"><select value={schedulePreset ?? ''} disabled={readOnly} onChange={(event) => { const preset = event.target.value as SchedulePreset | ''; if (preset === '') { const nextSchedule = source.schedule === undefined ? undefined : { ...source.schedule }; if (nextSchedule !== undefined) { delete nextSchedule.preset; delete nextSchedule.action } const nextSource = { ...source }; if (nextSchedule === undefined || (nextSchedule.windows === undefined && nextSchedule.holidays === undefined && nextSchedule.workdays === undefined && nextSchedule.peakPriority === undefined)) delete nextSource.schedule; else nextSource.schedule = nextSchedule; update({ sources: draft.sources.map((item, current) => current === rawIndex ? nextSource : item) }) } else { updateSource(rawIndex, { schedule: { ...source.schedule, preset, action: source.schedule?.action ?? 'deprioritize' } }) } }}><option value="">无</option><option value="cn-deepseek-peak">cn-deepseek-peak (工作日 09-12 &amp; 14-18)</option></select></Field>{schedulePreset !== undefined && <Field label="高峰动作"><select value={scheduleAction} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { schedule: { ...source.schedule, action: event.target.value as ScheduleAction } })}><option value="deprioritize">deprioritize（降权）</option><option value="block">block（拦截）</option></select></Field>}<label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={source.enabled !== false} disabled={readOnly} onChange={(event) => updateSource(rawIndex, { enabled: event.target.checked })} /><span>启用来源</span></label><label className="quota-toggle" style={styles.toggle}><input type="checkbox" checked={source.autoEligible !== false} disabled={readOnly || source.tier === 'manual' || source.tier === 'emergency'} onChange={(event) => updateSource(rawIndex, { autoEligible: event.target.checked })} /><span>允许自动候选</span></label></div><p style={styles.small}>映射到 {mapped} 个 profile · 运行时会进行 DSH native provider/model validation。</p></article>})}</div>
     </section>
 
     <section className="quota-editor-card" style={styles.editorCard}><header className="quota-card-header" style={styles.cardHeader}><div><p style={styles.eyebrow}>TASK MODEL DECOMPOSITION</p><h2>任务 Profile</h2><p style={styles.small}>profile 顺序就是 first-match 顺序。把更具体的关键词放在更通用的 profile 前面。</p></div><Button disabled={readOnly} onClick={() => update({ profiles: [...draft.profiles, { id: '', keywords: [], modelBySource: {} }] })}>添加任务</Button></header>

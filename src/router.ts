@@ -3,9 +3,12 @@ import type { FailureInfo, FailureKind, ResolvedCandidate, ResolvedProfile, Rout
 const STABLE_CODES = new Set([
   'QUOTA', 'INSUFFICIENT_BALANCE', 'AUTH', 'UNAUTHORIZED', 'FORBIDDEN',
   'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL', 'REJECTED',
+  'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID',
+  'HTTP_402', 'PAYMENT_REQUIRED', 'BILLING',
 ])
 const TRANSIENT_CODES = new Set(['RATE_LIMIT', 'TIMEOUT', 'SERVER', 'TRANSPORT', 'EMPTY_RESPONSE'])
 const PROVIDER_ROUTING_EXHAUSTED = 'no allowed providers are available for the selected model'
+const REFUSAL_MESSAGE_RE = /content[ _-]?(?:policy|filter|moderation|refus)|safety[ _-]?(?:policy|system)/i
 
 type CandidateBlocked = (candidate: ResolvedCandidate, index: number) => boolean
 
@@ -25,10 +28,32 @@ export function matchProfile(profiles: readonly ResolvedProfile[], message: stri
 
 export function classifyFailure(failure: FailureInfo): FailureKind {
   const code = failure.code?.toUpperCase() ?? ''
-  const providerRoutingExhausted = code === 'INVALID_REQUEST' && failure.message?.toLowerCase().includes(PROVIDER_ROUTING_EXHAUSTED) === true
-  if (STABLE_CODES.has(code) || providerRoutingExhausted || failure.status === 401 || failure.status === 403) return 'stable'
+  const lowerMsg = failure.message?.toLowerCase() ?? ''
+  const providerRoutingExhausted = code === 'INVALID_REQUEST' && lowerMsg.includes(PROVIDER_ROUTING_EXHAUSTED)
+  const billingMessage = (code === 'INVALID_REQUEST' || failure.status === 400) && (
+    lowerMsg.includes('credit balance is too low')
+    || lowerMsg.includes('insufficient balance')
+    || lowerMsg.includes('insufficient_quota')
+  )
+  if (
+    STABLE_CODES.has(code)
+    || providerRoutingExhausted
+    || billingMessage
+    || failure.status === 401
+    || failure.status === 402
+    || failure.status === 403
+  ) return 'stable'
   if (TRANSIENT_CODES.has(code) || failure.status === 429 || (failure.status !== undefined && failure.status >= 500 && failure.status <= 599)) return 'transient'
   return 'other'
+}
+
+export function isRefusalFailure(failure: FailureInfo): boolean {
+  const code = failure.code?.toUpperCase() ?? ''
+  if (code === 'CONTENT_REFUSED' || code === 'CONTENT_FILTER') return true
+  if ((code === 'INVALID_REQUEST' || failure.status === 400) && failure.message !== undefined) {
+    return REFUSAL_MESSAGE_RE.test(failure.message)
+  }
+  return false
 }
 
 const MIN_COOLDOWN_MS = 5_000

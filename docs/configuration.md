@@ -64,6 +64,7 @@ quota-router:
 | `matchCase` | `false` | Whether profile keyword matching is case sensitive. |
 | `transientFailureThreshold` | `2` | Same source-route transient failures required before cooldown/fallback. |
 | `cooldownMs` | `60000` | How long a transiently failing source-route is skipped. |
+| `stableCooldownMs` | `900000` | How long a stably failing source-route (e.g. 401/402/403/quota/billing) is cooled down across turns (`0` disables cross-turn cooldown for stable failures). |
 | `ledgerLimit` | `200` | In-memory decision history size. |
 | `allowPaidFallback` | `false` | Explicit global approval for automatically selecting `tier: paid` sources. |
 | `sessionCacheAffinity` | `false` | Enables session-level prompt cache affinity (sticky routing) by default across profiles. |
@@ -87,6 +88,7 @@ A source is a named reference to a DSH provider.
 | `enabled` | Disables the source entirely. |
 | `autoEligible` | Allows automatic selection, subject to paid/manual/emergency safety rules. |
 | `schedule` | Optional peak-hour / time-window scheduling policy (`preset`, `windows`, `action`, `peakPriority`, `holidays`, `workdays`). |
+| `sessionPinHeader` | Optional HTTP header name (matching `/^[A-Za-z0-9-]+$/`, lowercased) forwarded via `llm-pi-ai/request-headers` when `sticky` is enabled on the active profile. Defaults to `'x-free-router-session'` when `provider === 'free-best-router'`; set to `""` to opt out. |
 
 #### Source scheduling (`sources[].schedule`)
 
@@ -119,9 +121,11 @@ Profiles are evaluated in declaration order. The first enabled profile with any 
 | `escalateKeywords` | Optional keywords that immediately trigger vertical escalation to `escalateTo` during pre-step matching. |
 | `modelBySource` | Source ID → model ID or `{ model, reasoningEffort }`. Missing sources simply do not enter this profile's chain. |
 
-### Prompt cache affinity (`sessionCacheAffinity` & `profiles[].sticky`)
+### Prompt cache affinity (`sessionCacheAffinity`, `profiles[].sticky`, & `sources[].sessionPinHeader`)
 
 When sticky routing is enabled for a profile (`profile.sticky ?? config.sessionCacheAffinity`), the router pins each `(sessionId, profileId)` pair to the last healthy source it used. Subsequent turns reuse that same source to maximize KV/prompt cache hit rates. If the pinned source fails, enters cooldown, becomes schedule-blocked, or exceeds its daily token budget, the sticky pin is cleared and the router falls forward to the next eligible candidate.
+
+Additionally, if the selected source has `sessionPinHeader` configured (default `'x-free-router-session'` for `provider: 'free-best-router'`, or any `/^[A-Za-z0-9-]+$/` header name; `""` disables), the router forwards a sanitized session identifier in that HTTP header via `llm-pi-ai/request-headers` for primary requests (skipping auxiliary `purpose` requests and preserving any user-supplied header).
 
 ### Daily token budgets (`dailyTokenBudget` & `persistence.path`)
 
@@ -134,8 +138,9 @@ When sticky routing is enabled for a profile (`profile.sticky ?? config.sessionC
 
 ## What happens on a failure
 
-- **Stable errors** (`QUOTA`, auth/credential failures, HTTP 401/403) advance immediately to the next healthy automatic candidate and ask DSH to retry the same turn.
-- The known upstream provider-routing exhaustion (`INVALID_REQUEST` with `No allowed providers are available for the selected model`) is treated as a stable route failure, so a gateway-side provider constraint can fall forward without opening a cooldown. Other `INVALID_REQUEST` failures remain unchanged.
+- **Stable errors** (`QUOTA`, `ACCOUNT_QUOTA`, `ACCOUNT_SIGN_IN_REQUIRED`, `ACCOUNT_TOKEN_INVALID`, `HTTP_402`, `PAYMENT_REQUIRED`, `BILLING`, auth/credential failures, HTTP 401/402/403, and 400/`INVALID_REQUEST` billing messages such as `credit balance is too low` / `insufficient balance` / `insufficient_quota`) advance immediately to the next healthy automatic candidate and ask DSH to retry the same turn. When `stableCooldownMs > 0` (default `900000` ms), the failing route also enters a cross-turn cooldown.
+- The known upstream provider-routing exhaustion (`INVALID_REQUEST` with `No allowed providers are available for the selected model`) is treated as a stable route failure, so a gateway-side provider constraint can fall forward without waiting for transient retries. Other `INVALID_REQUEST` failures remain unchanged.
+- **Content refusals & `other` failures** (`CONTENT_REFUSED`, `CONTENT_FILTER`, or 400/`INVALID_REQUEST` content/safety policy messages) are classified as `other`: they emit a `refused` (or `failed`) Route Receipt, preserve the original error without falling back, and do **not** increment `state.failures` toward `escalateAfterFailures`.
 - **Transient errors** (rate limiting, timeout, transport, HTTP 429/5xx) first use DSH's normal retry behavior. At the configured threshold, the current source-route enters cooldown and the profile advances. If the upstream failure provides a `Retry-After` header / `retryAfterMs` hint, that duration overrides `cooldownMs` and is clamped to `[5_000, 600_000]` ms (5s–10m).
 - **Vertical capability escalation** (`escalateTo`, `escalateAfterFailures`, `escalateKeywords`): If a profile defines `escalateTo`, it can escalate to a higher-capability profile immediately on matching `escalateKeywords`, after `escalateAfterFailures` turn failures (default `2`), or when its candidate chain is exhausted.
 - Candidates only move forward. If no automatic candidate remains (and no escalation target is available), the original DSH failure remains intact.

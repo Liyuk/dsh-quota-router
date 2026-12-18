@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Interactive zero-CDN routing simulator for @liyuk/dsh-quota-router: peak scheduling, failover, cooldown, budget guard, and vertical escalation." />
+  <title>Quota Router Simulator — @liyuk/dsh-quota-router</title>
+  <style>:root {
+  --bg: #f6f8fb;
+  --bg-elev: #ffffff;
+  --bg-muted: #eef2f7;
+  --text: #111827;
+  --text-muted: #4b5563;
+  --border: #d1d5db;
+  --border-strong: #9ca3af;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #dbeafe;
+  --ok-bg: #dcfce7;
+  --ok-text: #166534;
+  --warn-bg: #fef3c7;
+  --warn-text: #92400e;
+  --err-bg: #fee2e2;
+  --err-text: #991b1b;
+  --info-bg: #e0f2fe;
+  --info-text: #075985;
+  --purple-bg: #f3e8ff;
+  --purple-text: #6b21a8;
+  --muted-bg: #e5e7eb;
+  --muted-text: #374151;
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  --radius: 10px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+[data-theme="dark"] {
+  --bg: #0b1120;
+  --bg-elev: #111827;
+  --bg-muted: #1e293b;
+  --text: #f3f4f6;
+  --text-muted: #9ca3af;
+  --border: #334155;
+  --border-strong: #475569;
+  --accent: #60a5fa;
+  --accent-hover: #3b82f6;
+  --accent-soft: #1e3a8a;
+  --ok-bg: #064e3b;
+  --ok-text: #a7f3d0;
+  --warn-bg: #78350f;
+  --warn-text: #fde68a;
+  --err-bg: #7f1d1d;
+  --err-text: #fecaca;
+  --info-bg: #0c4a6e;
+  --info-text: #bae6fd;
+  --purple-bg: #581c87;
+  --purple-text: #e9d5ff;
+  --muted-bg: #334155;
+  --muted-text: #cbd5e1;
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input[type="text"],
+input[type="number"],
+select,
+textarea {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+input[type="text"]:focus,
+input[type="number"]:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--accent);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  cursor: pointer;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-muted);
+  border-color: var(--border-strong);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+[data-theme="dark"] .btn-primary {
+  color: #0b1120;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-sm {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.btn-danger {
+  color: var(--err-text);
+  border-color: transparent;
+  background: transparent;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--err-bg);
+}
+
+.app-shell {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Header */
+.app-header {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.header-title-wrap h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.header-subtitle {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ext-link {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--bg);
+}
+
+.ext-link:hover {
+  background: var(--bg-muted);
+  text-decoration: none;
+}
+
+.preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.preset-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.preset-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.preset-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+[data-theme="dark"] .preset-btn.active {
+  color: #ffffff;
+}
+
+/* Main two-column grid */
+.main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .main-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.col-left,
+.col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.col-right {
+  position: sticky;
+  top: 16px;
+}
+
+@media (max-width: 960px) {
+  .col-right {
+    position: static;
+  }
+}
+
+.card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Source / Profile items */
+.item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.item-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.item-box.dragging {
+  opacity: 0.55;
+  border-style: dashed;
+}
+
+.item-box.drag-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.item-box-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.drag-handle {
+  cursor: grab;
+  user-select: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-muted);
+}
+
+.priority-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+[data-theme="dark"] .priority-pill {
+  color: #ffffff;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.field-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.fault-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.fault-row label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.fault-row select {
+  width: auto;
+  min-width: 140px;
+}
+
+.fault-row input[type="number"] {
+  width: 90px;
+}
+
+.model-map-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+/* Scenario controls */
+.radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.radio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.radio-pill input {
+  margin: 0;
+}
+
+.toggle-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.budget-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.budget-row {
+  display: grid;
+  grid-template-columns: 1fr 110px 110px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 520px) {
+  .budget-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* Right column outputs */
+.error-box {
+  background: var(--err-bg);
+  color: var(--err-text);
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.error-box ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.badge-ok {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.badge-warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.badge-err {
+  background: var(--err-bg);
+  color: var(--err-text);
+}
+
+.badge-info {
+  background: var(--info-bg);
+  color: var(--info-text);
+}
+
+.badge-purple {
+  background: var(--purple-bg);
+  color: var(--purple-text);
+}
+
+.badge-muted {
+  background: var(--muted-bg);
+  color: var(--muted-text);
+}
+
+.final-route-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.chain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chain-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.chain-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chain-source {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.chain-route {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.chain-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Vertical stepper for trace */
+.stepper {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stepper-item {
+  position: relative;
+  padding-left: 18px;
+  border-left: 2px solid var(--border);
+}
+
+.stepper-item:last-child {
+  border-left-color: transparent;
+}
+
+.stepper-dot {
+  position: absolute;
+  left: -7px;
+  top: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-elev);
+}
+
+.stepper-dot.ok { background: #16a34a; }
+.stepper-dot.warn { background: #d97706; }
+.stepper-dot.err { background: #dc2626; }
+.stepper-dot.purple { background: #9333ea; }
+
+.stepper-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.stepper-detail {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+/* Receipt timeline */
+.receipt-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.receipt-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+/* Export YAML */
+.yaml-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.empty-hint {
+  color: var(--text-muted);
+  font-size: 13px;
+  margin: 0;
+}
+
+@media (max-width: 420px) {
+  .app-shell {
+    padding: 10px;
+  }
+  .card,
+  .app-header {
+    padding: 12px;
+  }
+}
+</style>
+</head>
+<body>
+  <div id="app"></div>
+  <script>"use strict";(()=>{function B(e){return e==null}function de(e){return e&&typeof e=="object"&&!Array.isArray(e)}function xe(e,t){return Object.fromEntries(Object.entries(e).filter(([n,r])=>t(n,r)))}function U(e,t){return Object.fromEntries(Object.entries(e).map(([n,r])=>[n,t(r,n)]))}function Fe(e,t,n){if(!t)return{...e};let r={};for(let i of t)(n||e[i]!==void 0)&&(r[i]=e[i]);return r}var Pe=Symbol.for("cosmokit.volatile.write");function be(e,t=new Set){if(typeof e=="function")throw new TypeError("volatile config cannot contain functions");if(e===null||typeof e!="object")return e;if(t.has(e))throw new TypeError("volatile config cannot contain cycles");t.add(e);try{if(Array.isArray(e))return Object.freeze(e.map(n=>be(n,t)));if(Object.getPrototypeOf(e)!==Object.prototype&&Object.getPrototypeOf(e)!==null)throw new TypeError("volatile config objects must be plain objects or arrays");return Object.freeze(Object.fromEntries(Object.entries(e).map(([n,r])=>[n,be(r,t)])))}finally{t.delete(e)}}function ke(e){let t=be(e);return Object.freeze({get:()=>t,[Pe]:n=>{t=n}})}function q(e){return typeof e=="object"&&e!==null&&Pe in e}function z(e,t){return arguments.length===1?n=>z(e,n):e in globalThis&&t instanceof globalThis[e]||Object.prototype.toString.call(t).slice(8,-1)===e}function le(e){return z("ArrayBuffer",e)||z("SharedArrayBuffer",e)}function dt(e){return le(e)||ArrayBuffer.isView(e)}var j;(function(e){e.is=le,e.isSource=dt;function t(s){return ArrayBuffer.isView(s)?s.buffer.slice(s.byteOffset,s.byteOffset+s.byteLength):s}e.fromSource=t;function n(s){if(s=t(s),typeof Buffer<"u")return Buffer.from(s).toString("base64");let l="",u=new Uint8Array(s);for(let c=0;c<u.byteLength;c++)l+=String.fromCharCode(u[c]);return btoa(l)}e.toBase64=n;function r(s){return typeof Buffer<"u"?t(Buffer.from(s,"base64")):Uint8Array.from(atob(s),l=>l.charCodeAt(0))}e.fromBase64=r;function i(s){return s=t(s),typeof Buffer<"u"?Buffer.from(s).toString("hex"):Array.from(new Uint8Array(s),l=>l.toString(16).padStart(2,"0")).join("")}e.toHex=i;function o(s){if(typeof Buffer<"u")return t(Buffer.from(s,"hex"));let l=s.length%2===0?s:s.slice(0,s.length-1),u=[];for(let c=0;c<l.length;c+=2)u.push(parseInt(`${l[c]}${l[c+1]}`,16));return Uint8Array.from(u).buffer}e.fromHex=o})(j||(j={}));var rn=j.fromBase64,on=j.toBase64,sn=j.fromHex,an=j.toHex;function ae(e,t=new Map){if(!e||typeof e!="object")return e;if(z("Date",e))return new Date(e.valueOf());if(z("RegExp",e))return new RegExp(e.source,e.flags);if(le(e))return e.slice(0);if(ArrayBuffer.isView(e))return e.buffer.slice(e.byteOffset,e.byteOffset+e.byteLength);let n=t.get(e);if(n)return n;if(Array.isArray(e)){let i=[];return t.set(e,i),e.forEach((o,s)=>{i[s]=Reflect.apply(ae,null,[o,t])}),i}let r=Object.create(Object.getPrototypeOf(e));t.set(e,r);for(let i of Reflect.ownKeys(e)){let o={...Reflect.getOwnPropertyDescriptor(e,i)};"value"in o&&(o.value=Reflect.apply(ae,null,[o.value,t])),Reflect.defineProperty(r,i,o)}return r}function ce(e,t,n){let r=new Set;function i(o,s){if(o===s)return!0;if(q(o)||q(s))return q(o)&&q(s);if(!n&&B(o)&&B(s))return!0;if(typeof o!=typeof s||typeof o!="object"||!o||!s||r.has(o))return!1;function l(u,c){return u(o)?u(s)?c(o,s):!1:u(s)?!1:void 0}r.add(o);try{return l(Array.isArray,(u,c)=>{if(u.length!==c.length)return!1;for(let b=0;b<u.length;b++)if(!i(u[b],c[b]))return!1;return!0})??l(z("Date"),(u,c)=>u.valueOf()===c.valueOf())??l(z("URL"),(u,c)=>u.href===c.href)??l(z("RegExp"),(u,c)=>u.source===c.source&&u.flags===c.flags)??l(le,(u,c)=>{if(u.byteLength!==c.byteLength)return!1;let b=new Uint8Array(u),w=new Uint8Array(c);for(let A=0;A<b.length;A++)if(b[A]!==w[A])return!1;return!0})??((!n||[o,s].every(u=>Object.getPrototypeOf(u)===Object.prototype||Object.getPrototypeOf(u)===null))&&Object.keys({...o,...s}).every(u=>i(o[u],s[u])))}finally{r.delete(o)}}return i(e,t)}var Re;(function(e){e.millisecond=1,e.second=1e3,e.minute=e.second*60,e.hour=e.minute*60,e.day=e.hour*24,e.week=e.day*7;let t=new Date().getTimezoneOffset();function n(g){t=g}e.setTimezoneOffset=n;function r(){return t}e.getTimezoneOffset=r;function i(g=new Date,y){return typeof g=="number"&&(g=new Date(g)),y===void 0&&(y=t),Math.floor((g.valueOf()/e.minute-y)/1440)}e.getDateNumber=i;function o(g,y){let m=new Date(g*e.day);return y===void 0&&(y=t),new Date(+m+y*e.minute)}e.fromDateNumber=o;let s=/\d+(?:\.\d+)?/.source,l=new RegExp(`^${["w(?:eek(?:s)?)?","d(?:ay(?:s)?)?","h(?:our(?:s)?)?","m(?:in(?:ute)?(?:s)?)?","s(?:ec(?:ond)?(?:s)?)?"].map(g=>`(${s}${g})?`).join("")}$`);function u(g){let y=l.exec(g);return y?(parseFloat(y[1])*e.week||0)+(parseFloat(y[2])*e.day||0)+(parseFloat(y[3])*e.hour||0)+(parseFloat(y[4])*e.minute||0)+(parseFloat(y[5])*e.second||0):0}e.parseTime=u;function c(g){let y=u(g);return y?g=Date.now()+y:/^\d{1,2}(:\d{1,2}){1,2}$/.test(g)?g=`${new Date().toLocaleDateString()}-${g}`:/^\d{1,2}-\d{1,2}-\d{1,2}(:\d{1,2}){1,2}$/.test(g)&&(g=`${new Date().getFullYear()}-${g}`),g?new Date(g):new Date}e.parseDate=c;function b(g){let y=Math.abs(g);return y>=e.day-e.hour/2?Math.round(g/e.day)+"d":y>=e.hour-e.minute/2?Math.round(g/e.hour)+"h":y>=e.minute-e.second/2?Math.round(g/e.minute)+"m":y>=e.second?Math.round(g/e.second)+"s":g+"ms"}e.format=b;function w(g,y=2){return g.toString().padStart(y,"0")}e.toDigits=w;function A(g,y=new Date){return g.replace("yyyy",y.getFullYear().toString()).replace("yy",y.getFullYear().toString().slice(2)).replace("MM",w(y.getMonth()+1)).replace("dd",w(y.getDate())).replace("hh",w(y.getHours())).replace("mm",w(y.getMinutes())).replace("ss",w(y.getSeconds())).replace("SSS",w(y.getMilliseconds(),3))}e.template=A})(Re||(Re={}));var X=Symbol.for("schemastery"),Me=Symbol.for("ValidationError");globalThis.__schemastery_index__??=0;globalThis.__schemastery_refs__=void 0;var C=class extends TypeError{options;name="ValidationError";constructor(e,t){let n="$";for(let r of t.path||[])typeof r=="string"?n+="."+r:typeof r=="number"?n+="["+r+"]":typeof r=="symbol"&&(n+=`[Symbol(${r.toString()})]`);n.startsWith(".")&&(n=n.slice(1)),super((n==="$"?"":`${n} `)+e),this.options=t}static is(e){return!!e?.[Me]}};Object.defineProperty(C.prototype,Me,{value:!0});var d=function(e){let t=function(n,r={}){return d.resolve(n,t,r)[0]};if(e.refs){let n=U(e.refs,i=>new d(i)),r=i=>n[i];for(let i in n){let o=n[i];o.sKey=r(o.sKey),o.inner=r(o.inner),o.list=o.list&&o.list.map(r),o.dict=o.dict&&U(o.dict,r)}return n[e.uid]}if(Object.assign(t,e),typeof t.callback=="string")try{t.callback=new Function("return "+t.callback)()}catch{}return Object.defineProperty(t,"uid",{value:globalThis.__schemastery_index__++}),Object.setPrototypeOf(t,d.prototype),t.meta||={},t.toString=t.toString.bind(t),t};d.prototype=Object.create(Function.prototype);d.prototype[X]=!0;Object.defineProperty(d.prototype,"~standard",{get(){return{version:1,vendor:"schemastery",validate:e=>{try{return{value:d.resolve(e,this,{})[0]}}catch(t){if(C.is(t))return{issues:[{message:t.message,path:t.options.path}]};throw t}}}}});d.ValidationError=C;d.prototype.toJSON=function(){if(globalThis.__schemastery_refs__)return globalThis.__schemastery_refs__[this.uid]??=JSON.parse(JSON.stringify({...this})),this.uid;globalThis.__schemastery_refs__={[this.uid]:{...this}},globalThis.__schemastery_refs__[this.uid]=JSON.parse(JSON.stringify({...this}));let t={uid:this.uid,refs:globalThis.__schemastery_refs__};return globalThis.__schemastery_refs__=void 0,t};d.prototype.set=function(t,n){return this.dict[t]=n,this};d.prototype.push=function(t){return this.list.push(t),this};function lt(e,t){let n=typeof e=="string"?{"":e}:{...e};for(let r in t){let i=t[r];i?.$description||i?.$desc?n[r]=i.$description||i.$desc:typeof i=="string"&&(n[r]=i)}return n}function Z(e){return e?.$value??e?.$inner}function Ne(e){return xe(e??{},t=>!t.startsWith("$"))}d.prototype.i18n=function(t){let n=d(this),r=lt(n.meta.description,t);return Object.keys(r).length&&(n.meta.description=r),n.dict&&(n.dict=U(n.dict,(i,o)=>i.i18n(U(t,s=>Z(s)?.[o]??s?.[o])))),n.list&&(n.list=n.list.map((i,o)=>i.i18n(U(t,(s={})=>Array.isArray(Z(s))?Z(s)[o]:Array.isArray(s)?s[o]:Ne(s))))),n.inner&&(n.inner=n.inner.i18n(U(t,i=>Z(i)?Z(i):Ne(i)))),n.sKey&&(n.sKey=n.sKey.i18n(U(t,i=>i?.$key))),n};d.prototype.extra=function(t,n){let r=d(this);return r.meta={...r.meta,[t]:n},r};for(let e of["required","disabled","collapse","hidden","loose"])Object.assign(d.prototype,{[e](t=!0){let n=d(this);return n.meta={...n.meta,[e]:t},n}});d.prototype.deprecated=function(){let t=d(this);return t.meta.badges||=[],t.meta.badges.push({text:"deprecated",type:"danger"}),t};d.prototype.experimental=function(){let t=d(this);return t.meta.badges||=[],t.meta.badges.push({text:"experimental",type:"warning"}),t};d.prototype.pattern=function(t){let n=d(this),r=Fe(t,["source","flags"]);return n.meta={...n.meta,pattern:r},n};d.prototype.simplify=function(t){if(q(t)&&(t=t.get()),ce(t,this.meta.default,this.type==="dict"))return null;if(B(t))return t;if(this.type==="object"||this.type==="dict"){let n={};for(let r in t){let i=(this.type==="object"?this.dict[r]:this.inner)?.simplify(t[r]);(this.type==="dict"||!B(i))&&(n[r]=i)}return ce(n,this.meta.default,this.type==="dict")?null:n}else if(this.type==="array"||this.type==="tuple"){let n=[];return t.forEach((r,i)=>{let o=this.type==="array"?this.inner:this.list[i],s=o?o.simplify(r):r;n.push(s)}),n}else if(this.type==="intersect"){let n={};for(let r of this.list)Object.assign(n,r.simplify(t));return n}else if(this.type==="union")for(let n of this.list)try{return d.resolve(t,n,{}),n.simplify(t)}catch{}return t};d.prototype.toString=function(t){return _e[this.type]?.(this,t)??`Schema<${this.type}>`};d.prototype.role=function(e,t){let n=d(this);return n.meta={...n.meta,role:e,extra:t},n};for(let e of["default","link","comment","description","max","min","step"])Object.assign(d.prototype,{[e](t){let n=d(this);return n.meta={...n.meta,[e]:t},n}});d.prototype.volatile=function(){if(this.meta.volatile)throw new TypeError("volatile schema is already wrapped");return this.extra("volatile",!0)};var Be={},Le=Symbol("checked-volatile-schema");function Y(e,t=[],n=!1,r=new Map){let i=r.get(e)??new Set;if(i.has(n))return;if(i.add(n),r.set(e,i),e.meta?.volatile&&n)throw new C("volatile fields require a fixed object path without an enclosing volatile field",{path:t});let o=n||!!e.meta?.volatile;if(e.dict)for(let[s,l]of Object.entries(e.dict))Y(l,[...t,s],o,r);if(e.sKey&&Y(e.sKey,[...t,"<key>"],!0,r),e.inner&&(e.type!=="lazy"||e.inner[X])&&Y(e.inner,[...t,"*"],!0,r),e.list)for(let s=0;s<e.list.length;s++)Y(e.list[s],[...t,String(s)],!0,r)}d.extend=function(t,n){Be[t]=n};d.resolve=function(t,n,r={},i=!1){if(!n)return[t];if(r[Le]||(Y(n,r.path),r={...r,[Le]:!0}),n.meta?.volatile){let s=d(n);s.meta={...n.meta,volatile:!1};let[l,u]=d.resolve(t,s,r,i);try{return[ke(l),u]}catch(c){throw new C(c instanceof Error?c.message:String(c),r)}}if(r.ignore?.(t,n))return[t];if(B(t)&&n.type!=="lazy"){if(n.meta.required)throw new C("missing required value",r);let s=n,l=n.meta.default;for(;s?.type==="intersect"&&B(l);)s=s.list[0],l=s?.meta.default;if(B(l))return[t];t=ae(l)}let o=Be[n.type];if(!o)throw new C(`unsupported type "${n.type}"`,r);try{return o(t,n,r,i)}catch(s){if(!n.meta.loose)throw s;return[n.meta.default]}};d.from=function(t){if(B(t))return d.any();if(["string","number","boolean"].includes(typeof t))return d.const(t).required();if(t[X])return t;if(typeof t=="function")switch(t){case String:return d.string().required();case Number:return d.number().required();case Boolean:return d.boolean().required();case Function:return d.function().required();default:return d.is(t).required()}else throw new TypeError(`cannot infer schema from ${t}`)};d.lazy=function(t){let n=()=>(r.inner[X]||(r.inner=r.builder(),r.inner.meta={...r.meta,...r.inner.meta}),r.inner.toJSON()),r=new d({type:"lazy",builder:t,inner:{toJSON:n}});return r};d.natural=function(){return d.number().step(1).min(0)};d.percent=function(){return d.number().step(.01).min(0).max(1).role("slider")};d.date=function(){return d.union([d.is(Date),d.transform(d.string().role("datetime"),(t,n)=>{let r=new Date(t);if(isNaN(+r))throw new C(`invalid date "${t}"`,n);return r},!0)])};d.regExp=function(t=""){return d.union([d.is(RegExp),d.transform(d.string().role("regexp",{flag:t}),(n,r)=>{try{return new RegExp(n,t)}catch(i){throw new C(i.message,r)}},!0)])};d.arrayBuffer=function(t){return d.union([d.is(ArrayBuffer),d.is(SharedArrayBuffer),d.transform(d.any(),(n,r)=>{if(j.isSource(n))return j.fromSource(n);throw new C(`expected ArrayBufferSource but got ${n}`,r)},!0),...t?[d.transform(d.string(),(n,r)=>{try{return t==="base64"?j.fromBase64(n):j.fromHex(n)}catch(i){throw new C(i.message,r)}},!0)]:[]])};d.extend("lazy",(e,t,n,r)=>(t.inner[X]||(t.inner=t.builder(),t.inner.meta={...t.meta,...t.inner.meta},Y(t.inner,n.path,!0)),d.resolve(e,t.inner,n,r)));d.extend("any",e=>[e]);d.extend("never",(e,t,n)=>{throw new C(`expected nullable but got ${e}`,n)});d.extend("const",(e,{value:t},n)=>{if(ce(e,t))return[t];throw new C(`expected ${t} but got ${e}`,n)});function Se(e,t,n,r,i=!1){let{max:o=1/0,min:s=-1/0}=t;if(e>o)throw new C(`expected ${n} <= ${o} but got ${e}`,r);if(e<s&&!i)throw new C(`expected ${n} >= ${s} but got ${e}`,r)}d.extend("string",(e,{meta:t},n)=>{if(typeof e!="string")throw new C(`expected string but got ${e}`,n);if(t.pattern){let r=new RegExp(t.pattern.source,t.pattern.flags);if(!r.test(e))throw new C(`expect string to match regexp ${r}`,n)}return Se(e.length,t,"string length",n),[e]});function we(e,t){let n=e.toString();if(n.includes("e"))return e*Math.pow(10,t);let r=n.indexOf(".");if(r===-1)return e*Math.pow(10,t);let i=n.slice(r+1),o=n.slice(0,r);return i.length<=t?+(o+i.padEnd(t,"0")):+(o+i.slice(0,t)+"."+i.slice(t))}function ct(e,t,n){if(n=Math.abs(n),!/^\d+\.\d+$/.test(n.toString()))return(e-t)%n===0;let r=n.toString().indexOf("."),i=n.toString().slice(r+1).length;return Math.abs(we(e,i)-we(t,i))%we(n,i)===0}d.extend("number",(e,{meta:t},n)=>{if(typeof e!="number")throw new C(`expected number but got ${e}`,n);Se(e,t,"number",n);let{step:r}=t;if(r&&!ct(e,t.min??0,r))throw new C(`expected number multiple of ${r} but got ${e}`,n);return[e]});d.extend("boolean",(e,t,n)=>{if(typeof e=="boolean")return[e];throw new C(`expected boolean but got ${e}`,n)});d.extend("bitset",(e,{bits:t,meta:n},r)=>{let i=0,o=[];if(typeof e=="number"){i=e;for(let s in t)e&t[s]&&o.push(s)}else if(Array.isArray(e)){o=e;for(let s of o){if(typeof s!="string")throw new C(`expected string but got ${s}`,r);s in t&&(i|=t[s])}}else throw new C(`expected number or array but got ${e}`,r);return i===n.default?[i]:[i,o]});d.extend("function",(e,t,n)=>{if(typeof e=="function")return[e];throw new C(`expected function but got ${e}`,n)});d.extend("is",(e,{constructor:t},n)=>{if(typeof t=="function"){if(e instanceof t)return[e];throw new C(`expected ${t.name} but got ${e}`,n)}else{if(B(e))throw new C(`expected ${t} but got ${e}`,n);let r=Object.getPrototypeOf(e);for(;r;){if(r.constructor?.name===t)return[e];r=Object.getPrototypeOf(r)}throw new C(`expected ${t} but got ${e}`,n)}});function ue(e,t,n,r){try{let[i,o]=d.resolve(e[t],n,{...r,path:[...r.path||[],t]});return o!==void 0&&(e[t]=o),i}catch(i){if(!r?.autofix)throw i;return delete e[t],n.meta.volatile?ke(n.meta.default):n.meta.default}}d.extend("array",(e,{inner:t,meta:n},r)=>{if(!Array.isArray(e))throw new C(`expected array but got ${e}`,r);return Se(e.length,n,"array length",r,!B(t.meta.default)),[e.map((i,o)=>ue(e,o,t,r))]});d.extend("dict",(e,{inner:t,sKey:n},r,i)=>{if(!de(e))throw new C(`expected object but got ${e}`,r);let o={};for(let s in e){let l;try{l=d.resolve(s,n,r)[0]}catch(u){if(i)continue;throw u}o[l]=ue(e,s,t,r),e[l]=e[s],s!==l&&delete e[s]}return[o]});d.extend("tuple",(e,{list:t},n,r)=>{if(!Array.isArray(e))throw new C(`expected array but got ${e}`,n);let i=t.map((o,s)=>ue(e,s,o,n));return r?[i]:(i.push(...e.slice(t.length)),[i])});function ve(e,t){for(let n in t)n in e||(e[n]=t[n])}d.extend("object",(e,{dict:t},n,r)=>{if(!de(e))throw new C(`expected object but got ${e}`,n);let i={};for(let o in t){let s=ue(e,o,t[o],n);(!B(s)||o in e)&&(i[o]=s)}return r||ve(i,e),[i]});d.extend("union",(e,{list:t,toString:n},r,i)=>{let o=[];for(let s of t)try{return d.resolve(e,s,r,i)}catch(l){o.push(l)}throw new C(`expected ${n()} but got ${JSON.stringify(e)}`,r)});d.extend("intersect",(e,{list:t,toString:n},r,i)=>{if(!t.length)return[e];let o;for(let s of t){let l=d.resolve(e,s,r,!0)[0];if(!B(l))if(B(o))o=l;else{if(typeof o!=typeof l)throw new C(`expected ${n()} but got ${JSON.stringify(e)}`,r);if(typeof l=="object")ve(o??={},l);else if(o!==l)throw new C(`expected ${n()} but got ${JSON.stringify(e)}`,r)}}return!i&&de(e)&&ve(o,e),[o]});d.extend("transform",(e,{inner:t,callback:n,preserve:r},i)=>{let[o,s=e]=d.resolve(e,t,i,!0);return r?[n(o)]:[n(o),n(s)]});var _e={};function M(e,t,n){_e[e]=n,Object.assign(d,{[e](...r){let i=new d({type:e});return t.forEach((o,s)=>{switch(o){case"sKey":i.sKey=r[s]??d.string();break;case"inner":i.inner=d.from(r[s]);break;case"list":i.list=r[s].map(d.from);break;case"dict":i.dict=U(r[s],d.from);break;case"bits":i.bits={};for(let l in r[s])typeof r[s][l]=="number"&&(i.bits[l]=r[s][l]);break;case"callback":{let l=i.callback=r[s];l.toJSON||=()=>l.toString();break}case"constructor":{let l=i.constructor=r[s];typeof l=="function"&&(l.toJSON||=()=>l.name);break}default:i[o]=r[s]}}),e==="object"||e==="dict"?i.meta.default={}:e==="array"||e==="tuple"?i.meta.default=[]:e==="bitset"&&(i.meta.default=0),i}})}M("is",["constructor"],({constructor:e})=>typeof e=="function"?e.name:e);M("any",[],()=>"any");M("never",[],()=>"never");M("const",["value"],({value:e})=>typeof e=="string"?JSON.stringify(e):e);M("string",[],()=>"string");M("number",[],()=>"number");M("boolean",[],()=>"boolean");M("bitset",["bits"],()=>"bitset");M("function",[],()=>"function");M("array",["inner"],({inner:e})=>`${e.toString(!0)}[]`);M("dict",["inner","sKey"],({inner:e,sKey:t})=>`{ [key: ${t.toString()}]: ${e.toString()} }`);M("tuple",["list"],({list:e})=>`[${e.map(t=>t.toString()).join(", ")}]`);M("object",["dict"],({dict:e})=>Object.keys(e).length===0?"{}":`{ ${Object.entries(e).map(([t,n])=>`${t}${n.meta.required?"":"?"}: ${n.toString()}`).join(", ")} }`);M("union",["list"],({list:e},t)=>{let n=e.map(({toString:r})=>r()).join(" | ");return t?`(${n})`:n});M("intersect",["list"],({list:e})=>`${e.map(t=>t.toString(!0)).join(" & ")}`);M("transform",["inner","callback","preserve"],({inner:e},t)=>e.toString(t));var T=class extends Error{constructor(n,r,i){super(r,i);this.code=n;this.name="QuotaRouterError"}code};var De=["free","subscription","unlimited","quota","payg","paid","manual","emergency"],je=["cn-deepseek-peak"],Ue=["deprioritize","block"],ze=["block","warn"],ut=/^([01]\d|2[0-3]):[0-5]\d$/,ft=/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/,pt=/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/,gt=/^[A-Za-z0-9-]+$/,ht=d.object({days:d.array(d.number()),start:d.string(),end:d.string(),timezone:d.string()}),mt=d.object({preset:d.string(),windows:d.array(ht),action:d.string(),peakPriority:d.number(),holidays:d.array(d.string()),workdays:d.array(d.string())}),yt=d.object({id:d.string(),provider:d.string(),name:d.string().default(""),tier:d.string().default("subscription"),priority:d.number(),enabled:d.boolean().default(!0),autoEligible:d.boolean().default(!0),schedule:mt,sessionPinHeader:d.string()}),bt=d.object({id:d.string(),enabled:d.boolean().default(!0),keywords:d.array(d.string()).default([]),modelBySource:d.dict(d.any()).default({}),reasoningEffort:d.string().default(""),sticky:d.boolean(),escalateTo:d.string(),escalateAfterFailures:d.number(),escalateKeywords:d.array(d.string())}),kt=d.object({path:d.string()}),hn=d.object({enabled:d.boolean().default(!0).volatile(),matchCase:d.boolean().default(!1).volatile(),transientFailureThreshold:d.number().default(2).volatile(),cooldownMs:d.number().default(6e4).volatile(),stableCooldownMs:d.number().default(9e5).volatile(),ledgerLimit:d.number().default(200).volatile(),allowPaidFallback:d.boolean().default(!1).volatile(),sessionCacheAffinity:d.boolean().default(!1).volatile(),dailyTokenBudget:d.dict(d.number()).default({}).volatile(),budgetAction:d.string().default("block").volatile(),budgetTimezone:d.string().default("UTC").volatile(),persistence:kt.volatile(),notifyOnSwitch:d.boolean().default(!1).volatile(),sources:d.array(yt).default([]).volatile(),profiles:d.array(bt).default([]).volatile()});function ee(e,t){let n=e?.trim()??"";if(n.length===0)throw new T("CONFIG",`${t} must not be empty`);return n}function te(e){let t=e?.trim()??"";return t.length===0?void 0:t}function wt(e,t){let n=(e??"subscription").trim();if(!De.includes(n))throw new T("CONFIG",`${t} must be one of ${De.join(", ")}`);return n}function Ke(e,t){if(e!==void 0)return e.map((n,r)=>{let i=n.trim();if(!pt.test(i))throw new T("CONFIG",`${t}[${r}] must be in YYYY-MM-DD format`);let[o,s,l]=i.split("-"),u=Number(o),c=Number(s),b=Number(l),w=new Date(Date.UTC(u,c-1,b));if(w.getUTCFullYear()!==u||w.getUTCMonth()!==c-1||w.getUTCDate()!==b)throw new T("CONFIG",`${t}[${r}] is not a valid calendar date`);return i})}function vt(e,t){let n=e.start?.trim()??"";if(!ut.test(n))throw new T("CONFIG",`${t}.start must be in HH:MM (00:00..23:59) format`);let r=e.end?.trim()??"";if(!ft.test(r))throw new T("CONFIG",`${t}.end must be in HH:MM (00:00..23:59 or 24:00) format`);let i;e.days!==void 0&&(i=e.days.map((s,l)=>{if(!Number.isSafeInteger(s)||s<0||s>6)throw new T("CONFIG",`${t}.days[${l}] must be an integer between 0 and 6`);return s}));let o=te(e.timezone);if(o!==void 0)try{new Intl.DateTimeFormat("en-US",{timeZone:o})}catch{throw new T("CONFIG",`${t}.timezone "${o}" is not a valid IANA timezone`)}return{...i===void 0?{}:{days:i},start:n,end:r,...o===void 0?{}:{timezone:o}}}function St(e,t){if(e===void 0)return;let n;if(e.preset!==void 0){let l=e.preset.trim();if(!je.includes(l))throw new T("CONFIG",`${t}.preset must be one of ${je.join(", ")}`);n=l}let r;if(e.action!==void 0){let l=e.action.trim();if(!Ue.includes(l))throw new T("CONFIG",`${t}.action must be one of ${Ue.join(", ")}`);r=l}if(e.peakPriority!==void 0&&(typeof e.peakPriority!="number"||!Number.isFinite(e.peakPriority)))throw new T("CONFIG",`${t}.peakPriority must be a finite number`);let i=e.windows?.map((l,u)=>vt(l,`${t}.windows[${u}]`)),o=Ke(e.holidays,`${t}.holidays`),s=Ke(e.workdays,`${t}.workdays`);return{...n===void 0?{}:{preset:n},...i===void 0?{}:{windows:i},...r===void 0?{}:{action:r},...e.peakPriority===void 0?{}:{peakPriority:e.peakPriority},...o===void 0?{}:{holidays:o},...s===void 0?{}:{workdays:s}}}function $t(e,t,n,r){let i=`sources[${t}]`,o=ee(e.id,`${i}.id`);if(n.has(o))throw new T("CONFIG",`duplicate source id "${o}"`);if(n.add(o),!Number.isSafeInteger(e.priority)||e.priority<1)throw new T("CONFIG",`${i}.priority must be a positive integer`);let s=ee(e.provider,`${i}.provider`),l=wt(e.tier,`${i}.tier`),u=e.enabled!==!1,c=u&&e.autoEligible!==!1&&l!=="manual"&&l!=="emergency"&&(l!=="paid"||r),b=St(e.schedule,`${i}.schedule`),w;if(e.sessionPinHeader===void 0)w=s==="free-best-router"?"x-free-router-session":void 0;else{let A=e.sessionPinHeader.trim();if(A.length>0){if(!gt.test(A))throw new T("CONFIG",`${i}.sessionPinHeader must match /^[A-Za-z0-9-]+$/`);w=A.toLowerCase()}}return{id:o,provider:s,name:e.name?.trim()||o,tier:l,priority:e.priority,enabled:u,autoEligible:c,...b===void 0?{}:{schedule:b},...w===void 0?{}:{sessionPinHeader:w}}}function Tt(e,t){if(typeof e=="string")return{model:ee(e,t)};if(typeof e=="object"&&e!==null){let n=te(e.reasoningEffort);return{model:ee(e.model,`${t}.model`),...n===void 0?{}:{reasoningEffort:n}}}throw new T("CONFIG",`${t} must be a model name string or { model, reasoningEffort? }`)}function It(e,t,n){let r=`profiles[${t}]`,i=ee(e.id,`${r}.id`);if(n.has(i))throw new T("CONFIG",`duplicate profile id "${i}"`);n.add(i);let o=(e.keywords??[]).map(w=>w.trim()).filter(Boolean);if(o.length===0)throw new T("CONFIG",`${r}.keywords must not be empty`);let s=e.modelBySource??{};if(Object.keys(s).length===0)throw new T("CONFIG",`${r}.modelBySource must not be empty`);let l=te(e.reasoningEffort),u=te(e.escalateTo);if(e.escalateAfterFailures!==void 0&&(typeof e.escalateAfterFailures!="number"||!Number.isSafeInteger(e.escalateAfterFailures)||e.escalateAfterFailures<1))throw new T("CONFIG",`${r}.escalateAfterFailures must be a positive integer`);let c=u!==void 0?e.escalateAfterFailures??2:e.escalateAfterFailures,b=e.escalateKeywords===void 0?void 0:e.escalateKeywords.map(w=>w.trim()).filter(Boolean);return{id:i,enabled:e.enabled!==!1,keywords:o,...l===void 0?{}:{reasoningEffort:l},...e.sticky===void 0?{}:{sticky:e.sticky},...u===void 0?{}:{escalateTo:u},...c===void 0?{}:{escalateAfterFailures:c},...b===void 0?{}:{escalateKeywords:b},candidates:[]}}function He(e){return typeof e=="object"&&e!==null&&typeof e.get=="function"&&Object.getOwnPropertySymbols(e).some(t=>t.description==="cosmokit.volatile.write")?e.get():e}function Ct(e={}){let t=He(e)??{};if(typeof t!="object"||t===null)return{};let n={};for(let[r,i]of Object.entries(t))n[r]=He(i);return n}function Ge(e={}){e=Ct(e);let t=e.transientFailureThreshold??2,n=e.cooldownMs??6e4,r=e.stableCooldownMs??9e5,i=e.ledgerLimit??200;if(!Number.isSafeInteger(t)||t<1)throw new T("CONFIG","transientFailureThreshold must be a positive integer");if(!Number.isFinite(n)||n<1)throw new T("CONFIG","cooldownMs must be positive");if(!Number.isFinite(r)||r<0)throw new T("CONFIG","stableCooldownMs must be a non-negative finite number");if(!Number.isSafeInteger(i)||i<1)throw new T("CONFIG","ledgerLimit must be a positive integer");let o={};for(let[h,E]of Object.entries(e.dailyTokenBudget??{})){let $=h.trim();if($.length===0)throw new T("CONFIG","dailyTokenBudget keys must not be empty");if(typeof E!="number"||!Number.isSafeInteger(E)||E<0)throw new T("CONFIG",`dailyTokenBudget[${$}] must be a non-negative integer`);o[$]=E}let s=(e.budgetAction??"block").trim();if(!ze.includes(s))throw new T("CONFIG",`budgetAction must be one of ${ze.join(", ")}`);let l=(e.budgetTimezone??"UTC").trim();if(l.length===0)throw new T("CONFIG","budgetTimezone must not be empty");try{new Intl.DateTimeFormat(void 0,{timeZone:l})}catch{throw new T("CONFIG",`budgetTimezone "${l}" is not a valid IANA timezone`)}let u;if(e.persistence!==void 0){let h=te(e.persistence.path);u=h===void 0?{}:{path:h}}let c=e.allowPaidFallback===!0,b=new Set,w=(e.sources??[]).map((h,E)=>$t(h,E,b,c)),A=new Map(w.map(h=>[h.id,h])),g=new Set,y=e.profiles??[],m=y.map((h,E)=>It(h,E,g)),O=new Map(m.map(h=>[h.id,h]));for(let[h,E]of m.entries()){if(E.escalateTo!==void 0){if(E.escalateTo===E.id)throw new T("CONFIG",`profiles[${h}].escalateTo cannot reference itself ("${E.id}")`);if(!g.has(E.escalateTo))throw new T("CONFIG",`profiles[${h}].escalateTo references an unknown profile "${E.escalateTo}"`);let I=new Set([E.id]),p=O.get(E.escalateTo);for(;p!==void 0;){if(I.has(p.id))throw new T("CONFIG",`profiles[${h}].escalateTo forms a cycle involving "${p.id}"`);I.add(p.id),p=p.escalateTo===void 0?void 0:O.get(p.escalateTo)}}let $=y[h];if($===void 0)continue;let k=$.modelBySource??{};for(let I of Object.keys(k))if(!A.has(I))throw new T("CONFIG",`profiles[${h}].modelBySource[${I}] references an unknown source`);let L=w.map((I,p)=>({value:I,sourceIndex:p})).filter(({value:I})=>Object.prototype.hasOwnProperty.call(k,I.id)).sort((I,p)=>I.value.priority-p.value.priority||I.sourceIndex-p.sourceIndex).map(({value:I})=>{let p=k[I.id];if(p===void 0)throw new T("CONFIG",`profiles[${h}].modelBySource[${I.id}] is missing`);let v=Tt(p,`profiles[${h}].modelBySource[${I.id}]`),x=v.reasoningEffort??E.reasoningEffort;return{sourceId:I.id,provider:I.provider,model:v.model,...x===void 0?{}:{reasoningEffort:x},sourceTier:I.tier,priority:I.priority,autoEligible:I.autoEligible,...I.schedule===void 0?{}:{schedule:I.schedule},...I.sessionPinHeader===void 0?{}:{sessionPinHeader:I.sessionPinHeader}}});E.candidates=L}return{enabled:e.enabled!==!1,matchCase:e.matchCase===!0,transientFailureThreshold:t,cooldownMs:n,stableCooldownMs:r,ledgerLimit:i,allowPaidFallback:c,sessionCacheAffinity:e.sessionCacheAffinity===!0,dailyTokenBudget:o,budgetAction:s,budgetTimezone:l,...u===void 0?{}:{persistence:u},notifyOnSwitch:e.notifyOnSwitch===!0,sources:w,profiles:m}}var Et=new Set(["QUOTA","INSUFFICIENT_BALANCE","AUTH","UNAUTHORIZED","FORBIDDEN","INVALID_CREDENTIAL","MISSING_CREDENTIAL","REJECTED","ACCOUNT_QUOTA","ACCOUNT_SIGN_IN_REQUIRED","ACCOUNT_TOKEN_INVALID","HTTP_402","PAYMENT_REQUIRED","BILLING"]),At=new Set(["RATE_LIMIT","TIMEOUT","SERVER","TRANSPORT","EMPTY_RESPONSE"]),Ot="no allowed providers are available for the selected model",Rt=/content[ _-]?(?:policy|filter|moderation|refus)|safety[ _-]?(?:policy|system)/i;function Qe(e,t,n){if(t.length===0)return;let r=n?t:t.toLowerCase();for(let i of e)if(i.enabled&&i.keywords.some(o=>r.includes(n?o:o.toLowerCase())))return i}function Ve(e){let t=e.code?.toUpperCase()??"",n=e.message?.toLowerCase()??"",r=t==="INVALID_REQUEST"&&n.includes(Ot),i=(t==="INVALID_REQUEST"||e.status===400)&&(n.includes("credit balance is too low")||n.includes("insufficient balance")||n.includes("insufficient_quota"));return Et.has(t)||r||i||e.status===401||e.status===402||e.status===403?"stable":At.has(t)||e.status===429||e.status!==void 0&&e.status>=500&&e.status<=599?"transient":"other"}function qe(e){let t=e.code?.toUpperCase()??"";return t==="CONTENT_REFUSED"||t==="CONTENT_FILTER"?!0:(t==="INVALID_REQUEST"||e.status===400)&&e.message!==void 0?Rt.test(e.message):!1}var xt=5e3,Ft=6e5,Pt=/^[+-]?(?:\d+\.?\d*|\.\d+)$/;function $e(e){return Math.min(Ft,Math.max(xt,e))}function Te(e,t,n=Date.now()){if(e.retryAfterMs!==void 0&&Number.isFinite(e.retryAfterMs)&&e.retryAfterMs>0)return $e(e.retryAfterMs);if(e.headers!==void 0){let r;for(let[i,o]of Object.entries(e.headers))if(i.toLowerCase()==="retry-after"&&typeof o=="string"){r=o.trim();break}if(r!==void 0&&r.length>0){if(Pt.test(r)){let o=Number(r);return Number.isFinite(o)&&o>0?$e(Math.round(o*1e3)):t}let i=Date.parse(r);if(Number.isFinite(i)&&i>n)return $e(i-n)}}return t}function Ye(e,t,n,r){let i=r??e.candidates;for(let o=Math.max(0,t);o<i.length;o+=1){let s=i[o];if(s===void 0)continue;let l=r===void 0?o:e.candidates.findIndex(u=>u===s||u.sourceId===s.sourceId);if(l>=0&&s.autoEligible&&!n(s,l))return{index:l,candidate:s}}}function fe(e,t,n,r){let i=Ye(e,0,t,r);if(i!==void 0)return{profileId:e.id,candidateIndex:i.index,selection:{provider:i.candidate.provider,model:i.candidate.model,...i.candidate.reasoningEffort===void 0?{}:{reasoningEffort:i.candidate.reasoningEffort}},sourceTier:i.candidate.sourceTier,...n===void 0?{}:{turn:n}}}function Je(e,t,n,r,i){let o=t.candidateIndex+1;if(i!==void 0){let l=e.candidates[t.candidateIndex],u=l===void 0?-1:i.findIndex(c=>c===l||c.sourceId===l.sourceId);o=u<0?0:u+1}let s=Ye(e,o,n,i);if(s!==void 0)return{profileId:e.id,candidateIndex:s.index,selection:{provider:s.candidate.provider,model:s.candidate.model,...s.candidate.reasoningEffort===void 0?{}:{reasoningEffort:s.candidate.reasoningEffort}},sourceTier:s.candidate.sourceTier,...r===void 0?{}:{turn:r}}}var Nt={Sun:0,Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6},We=new Map;function Lt(e){let t=We.get(e);return t===void 0&&(t=new Intl.DateTimeFormat("en-US",{timeZone:e,year:"numeric",month:"2-digit",day:"2-digit",weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}),We.set(e,t)),t}function Ze(e,t){let n=Lt(t).formatToParts(new Date(e)),r="",i="",o="",s=0,l="",u="";for(let c of n)switch(c.type){case"year":r=c.value;break;case"month":i=c.value;break;case"day":o=c.value;break;case"weekday":s=Nt[c.value]??0;break;case"hour":l=c.value;break;case"minute":u=c.value;break}return{date:`${r}-${i}-${o}`,weekday:s,hhmm:`${l}:${u}`}}function Ie(e,t,n){return t<=e&&e<n}function pe(e,t=Date.now()){if(e===void 0)return!1;if(e.preset==="cn-deepseek-peak"){let{date:n,weekday:r,hhmm:i}=Ze(t,"Asia/Shanghai");if((e.workdays?.includes(n)===!0?!0:e.holidays?.includes(n)===!0?!1:r>=1&&r<=5)&&(Ie(i,"09:00","12:00")||Ie(i,"14:00","18:00")))return!0}if(e.windows!==void 0)for(let n of e.windows){let{weekday:r,hhmm:i}=Ze(t,n.timezone??"UTC");if(!(n.days!==void 0&&!n.days.includes(r))&&Ie(i,n.start,n.end))return!0}return!1}function Ce(e,t=Date.now()){return e.schedule?.action==="block"&&pe(e.schedule,t)}function Ee(e,t=Date.now()){return(e.schedule?.action??"deprioritize")==="deprioritize"&&pe(e.schedule,t)?e.schedule?.peakPriority??1e3+e.priority:e.priority}function ne(e,t=Date.now()){return e.candidates.map((n,r)=>({candidate:n,originalIndex:r,priority:Ee(n,t)})).sort((n,r)=>n.priority-r.priority||n.originalIndex-r.originalIndex).map(n=>n.candidate)}function Mt(e){return e===void 0?{kind:"ok"}:typeof e=="string"?{kind:e}:e}function Bt(e){switch(e.kind){case"rate_limit":{let t={code:"RATE_LIMIT",status:429,message:"429 Too Many Requests"};return e.retryAfterSeconds!==void 0&&Number.isFinite(e.retryAfterSeconds)&&e.retryAfterSeconds>0&&(t.retryAfterMs=e.retryAfterSeconds*1e3),t}case"quota":return{code:"QUOTA",status:402,message:"Quota exceeded"};case"auth":return{code:"AUTH",status:401,message:"401 Unauthorized"};case"402":return{code:"ACCOUNT_QUOTA",status:402,message:"402 Payment Required"};case"content_refused":return{code:"CONTENT_REFUSED",status:400,message:"Content policy refusal"};default:return{}}}function re(e){return`${e.provider}/${e.model}`}function _t(e,t,n){let r=t.dailyTokenBudget[e.sourceId],i=t.dailyTokenBudget[e.sourceTier],o=n[e.sourceId]??0,s=n[e.sourceTier]??0;return r!==void 0&&o>=r||i!==void 0&&s>=i}function Xe(e,t,n){return t.budgetAction!=="block"?!1:_t(e,t,n)}function Dt(e,t,n,r,i,o){return t!==void 0&&!t.enabled?"disabled":e.sourceTier==="manual"||e.sourceTier==="emergency"?"manual":e.sourceTier==="paid"&&!n.allowPaidFallback?"skipped-paid":e.autoEligible?Ce(e,r)?"peak-blocked":Xe(e,n,o)?"budget-blocked":i.has(e.sourceId)?"cooling-down":pe(e.schedule,r)&&(e.schedule?.action??"deprioritize")==="deprioritize"?"peak-deprioritized":"auto":"disabled"}function ie(e,t,n,r,i){let o=new Map(t.sources.map(l=>[l.id,l]));return ne(e,n).map(l=>({sourceId:l.sourceId,provider:l.provider,model:l.model,tier:l.sourceTier,priority:l.priority,effectivePriority:Ee(l,n),status:Dt(l,o.get(l.sourceId),t,n,r,i)}))}function et(e){let t;try{t=Ge(e.config)}catch($){return{chain:[],trace:[],receipts:[],errors:[$ instanceof Error?$.message:String($)]}}if(!t.enabled)return{chain:[],trace:[],receipts:[],errors:[]};let n=Qe(t.profiles,e.message,t.matchCase);if(n===void 0)return{chain:[],trace:[],receipts:[],errors:[]};let r=e.budgetUsed??{},i=new Set,o=new Set,s=[],l=[],u=$=>!!(i.has($.sourceId)||Ce($,e.now)||Xe($,t,r)),c=n,b,w=!1;if(c.escalateTo!==void 0&&c.escalateKeywords!==void 0&&c.escalateKeywords.length>0){let $=t.matchCase?e.message:e.message.toLowerCase();if(c.escalateKeywords.some(S=>$.includes(t.matchCase?S:S.toLowerCase()))){let S=t.profiles.find(L=>L.id===c.escalateTo&&L.enabled);S!==void 0&&(o.add(c.id),b=c.id,c=S,w=!0)}}let A=ne(c,e.now),g,y=c.sticky??t.sessionCacheAffinity;if(!w&&y&&e.stickySourceId!==void 0&&e.stickySourceId.length>0){let $=c.candidates.findIndex(S=>S.sourceId===e.stickySourceId),k=$>=0?c.candidates[$]:void 0;k!==void 0&&k.autoEligible&&!u(k)&&(g={profileId:c.id,candidateIndex:$,selection:{provider:k.provider,model:k.model,...k.reasoningEffort===void 0?{}:{reasoningEffort:k.reasoningEffort}},sourceTier:k.sourceTier})}if(g===void 0&&(g=fe(c,u,void 0,A)),g===void 0)return s.push({state:"Exhausted",detail:`No eligible candidate available for profile "${c.id}"`}),l.push({eventType:"failed",profileId:c.id}),{profileId:c.id,...b===void 0?{}:{escalatedFrom:b},chain:ie(c,t,e.now,i,r),trace:s,receipts:l,errors:[]};let m=c.candidates[g.candidateIndex];if(m!==void 0){let $=re(m);if(w&&b!==void 0)s.push({state:"VerticalEscalation",sourceId:m.sourceId,detail:`escalateKeywords matched; escalated ${b} -> ${c.id} (${$})`}),l.push({eventType:"escalated",profileId:c.id,route:$});else{let k=y&&e.stickySourceId===m.sourceId?" (sticky)":"";s.push({state:"Healthy",sourceId:m.sourceId,detail:`Selected ${m.sourceId} (${$})${k}`}),l.push({eventType:"selected",profileId:c.id,route:$})}}let O=0,h=new Map,E=50;for(let $=0;$<E;$+=1){let k=c.candidates[g.candidateIndex];if(k===void 0)break;let S=re(k),L=Mt(e.faults[k.sourceId]);if(L.kind==="ok")return s.push({state:"Completed",sourceId:k.sourceId,detail:`Request succeeded via ${k.sourceId} (${S})`}),l.push({eventType:"completed",profileId:c.id,route:S}),{profileId:c.id,...b===void 0?{}:{escalatedFrom:b},chain:ie(c,t,e.now,i,r),trace:s,receipts:l,finalRoute:S,errors:[]};let I=Bt(L),p=Ve(I),v=I.code??"ERROR";if(p==="other"){let P=qe(I)?"refused":"failed";return s.push({state:"Exhausted",sourceId:k.sourceId,detail:`${v} on ${k.sourceId} (${P}; not counted toward escalation)`}),l.push({eventType:P,profileId:c.id,route:S,failureCode:v}),{profileId:c.id,...b===void 0?{}:{escalatedFrom:b},chain:ie(c,t,e.now,i,r),trace:s,receipts:l,errors:[]}}if(O+=1,p==="stable"&&t.stableCooldownMs>0){let P=Te(I,t.stableCooldownMs,e.now);i.add(k.sourceId),s.push({state:"Cooldown",sourceId:k.sourceId,detail:`Opened ${Math.round(P/1e3)}s stable cooldown on ${k.sourceId} (${v})`}),l.push({eventType:"cooldown",profileId:c.id,route:S,failureCode:v,cooldownMs:P})}if(p==="transient"){let _=(h.get(k.sourceId)??0)+1;if(h.set(k.sourceId,_),_<t.transientFailureThreshold){s.push({state:"Retrying",sourceId:k.sourceId,detail:`${v} on ${k.sourceId} (${_}/${t.transientFailureThreshold} before cooldown)`}),l.push({eventType:"retried",profileId:c.id,route:S,failureCode:v});let H=c.escalateAfterFailures??2;if(c.escalateTo!==void 0&&!o.has(c.id)&&O>=H){let D=t.profiles.find(W=>W.id===c.escalateTo&&W.enabled);if(D!==void 0){let W=ne(D,e.now),me=fe(D,u,void 0,W);if(me!==void 0){let se=D.candidates[me.candidateIndex],ye=se?re(se):"";o.add(c.id),b=b??c.id,c=D,A=W,g=me,O=0,s.push({state:"VerticalEscalation",...se?{sourceId:se.sourceId}:{},detail:`Escalated ${b} -> ${D.id} after ${H} failures (${ye})`}),l.push({eventType:"escalated",profileId:D.id,...ye?{route:ye}:{},failureCode:v});continue}}}continue}let V=Te(I,t.cooldownMs,e.now);i.add(k.sourceId),s.push({state:"Cooldown",sourceId:k.sourceId,detail:`Opened ${Math.round(V/1e3)}s cooldown on ${k.sourceId} (${v})`}),l.push({eventType:"cooldown",profileId:c.id,route:S,failureCode:v,cooldownMs:V})}let x=Je(c,g,u,void 0,A),at=c.escalateAfterFailures??2;if(c.escalateTo!==void 0&&!o.has(c.id)&&(O>=at||x===void 0)){let P=t.profiles.find(_=>_.id===c.escalateTo&&_.enabled);if(P!==void 0){let _=ne(P,e.now),V=fe(P,u,void 0,_);if(V!==void 0){let H=P.candidates[V.candidateIndex],D=H?re(H):"";o.add(c.id),b=b??c.id,c=P,A=_,g=V,O=0,s.push({state:"VerticalEscalation",...H?{sourceId:H.sourceId}:{},detail:`Escalated ${b} -> ${P.id} (${D})`}),l.push({eventType:"escalated",profileId:P.id,...D?{route:D}:{},failureCode:v});continue}}}if(x!==void 0){let P=c.candidates[x.candidateIndex],_=P?re(P):"";g=x,s.push({state:"HorizontalFallback",...P?{sourceId:P.sourceId}:{},detail:`${v} on ${k.sourceId}; falling back to ${P?.sourceId??"next"} (${_})`}),l.push({eventType:"fallback",profileId:c.id,..._?{route:_}:{},failureCode:v});continue}return s.push({state:"Exhausted",sourceId:k.sourceId,detail:`All candidates exhausted after ${v} on ${k.sourceId}`}),l.push({eventType:"failed",profileId:c.id,route:S,failureCode:v}),{profileId:c.id,...b===void 0?{}:{escalatedFrom:b},chain:ie(c,t,e.now,i,r),trace:s,receipts:l,errors:[]}}return{profileId:c.id,...b===void 0?{}:{escalatedFrom:b},chain:ie(c,t,e.now,i,r),trace:s,receipts:l,errors:["Simulation step limit reached"]}}var jt=/^$|^\s|\s$|[:#\[\]{}&*!|>'"%@`]|^(?:true|false|null|yes|no|on|off|~)$/i;function R(e){return typeof e=="boolean"||typeof e=="number"?String(e):jt.test(e)||/^\d/.test(e)?JSON.stringify(e):e}function Ut(e,t){let n=" ".repeat(t),r=[];if(e.preset!==void 0&&r.push(`${n}preset: ${R(e.preset)}`),e.action!==void 0&&r.push(`${n}action: ${R(e.action)}`),e.peakPriority!==void 0&&r.push(`${n}peakPriority: ${e.peakPriority}`),e.holidays!==void 0&&e.holidays.length>0&&r.push(`${n}holidays: [${e.holidays.map(i=>R(i)).join(", ")}]`),e.workdays!==void 0&&e.workdays.length>0&&r.push(`${n}workdays: [${e.workdays.map(i=>R(i)).join(", ")}]`),e.windows!==void 0&&e.windows.length>0){r.push(`${n}windows:`);for(let i of e.windows)r.push(`${n}  - start: ${R(i.start)}`),r.push(`${n}    end: ${R(i.end)}`),i.days!==void 0&&r.push(`${n}    days: [${i.days.join(", ")}]`),i.timezone!==void 0&&r.push(`${n}    timezone: ${R(i.timezone)}`)}return r}function zt(e,t){let n=" ".repeat(t),r=" ".repeat(t+2),i=[];if(i.push(`${n}- id: ${R(e.id)}`),i.push(`${r}provider: ${R(e.provider)}`),e.name!==void 0&&e.name.length>0&&e.name!==e.id&&i.push(`${r}name: ${R(e.name)}`),i.push(`${r}tier: ${R(e.tier)}`),i.push(`${r}priority: ${e.priority}`),e.enabled!==void 0&&i.push(`${r}enabled: ${e.enabled}`),e.autoEligible!==void 0&&i.push(`${r}autoEligible: ${e.autoEligible}`),e.sessionPinHeader!==void 0&&i.push(`${r}sessionPinHeader: ${R(e.sessionPinHeader)}`),e.schedule!==void 0){let o=Ut(e.schedule,t+4);o.length>0&&(i.push(`${r}schedule:`),i.push(...o))}return i}function Kt(e,t){let n=" ".repeat(t),r=" ".repeat(t+2),i=[];i.push(`${n}- id: ${R(e.id)}`),e.enabled!==void 0&&i.push(`${r}enabled: ${e.enabled}`),i.push(`${r}keywords: [${e.keywords.map(o=>R(o)).join(", ")}]`),i.push(`${r}modelBySource:`);for(let[o,s]of Object.entries(e.modelBySource))typeof s=="string"?i.push(`${r}  ${R(o)}: ${R(s)}`):(i.push(`${r}  ${R(o)}:`),i.push(`${r}    model: ${R(s.model)}`),s.reasoningEffort!==void 0&&i.push(`${r}    reasoningEffort: ${R(s.reasoningEffort)}`));return e.reasoningEffort!==void 0&&e.reasoningEffort.length>0&&i.push(`${r}reasoningEffort: ${R(e.reasoningEffort)}`),e.sticky!==void 0&&i.push(`${r}sticky: ${e.sticky}`),e.escalateTo!==void 0&&e.escalateTo.length>0&&i.push(`${r}escalateTo: ${R(e.escalateTo)}`),e.escalateAfterFailures!==void 0&&i.push(`${r}escalateAfterFailures: ${e.escalateAfterFailures}`),e.escalateKeywords!==void 0&&e.escalateKeywords.length>0&&i.push(`${r}escalateKeywords: [${e.escalateKeywords.map(o=>R(o)).join(", ")}]`),i}function tt(e){let t=["quota-router:"];if(e.enabled!==void 0&&t.push(`  enabled: ${e.enabled}`),e.matchCase!==void 0&&t.push(`  matchCase: ${e.matchCase}`),e.transientFailureThreshold!==void 0&&t.push(`  transientFailureThreshold: ${e.transientFailureThreshold}`),e.cooldownMs!==void 0&&t.push(`  cooldownMs: ${e.cooldownMs}`),e.stableCooldownMs!==void 0&&t.push(`  stableCooldownMs: ${e.stableCooldownMs}`),e.ledgerLimit!==void 0&&t.push(`  ledgerLimit: ${e.ledgerLimit}`),e.allowPaidFallback!==void 0&&t.push(`  allowPaidFallback: ${e.allowPaidFallback}`),e.sessionCacheAffinity!==void 0&&t.push(`  sessionCacheAffinity: ${e.sessionCacheAffinity}`),e.notifyOnSwitch!==void 0&&t.push(`  notifyOnSwitch: ${e.notifyOnSwitch}`),e.dailyTokenBudget!==void 0&&Object.keys(e.dailyTokenBudget).length>0){t.push("  dailyTokenBudget:");for(let[r,i]of Object.entries(e.dailyTokenBudget))t.push(`    ${R(r)}: ${i}`)}if(e.budgetAction!==void 0&&t.push(`  budgetAction: ${R(e.budgetAction)}`),e.budgetTimezone!==void 0&&t.push(`  budgetTimezone: ${R(e.budgetTimezone)}`),e.sources!==void 0&&e.sources.length>0){t.push("  sources:");for(let r of e.sources)t.push(...zt(r,4))}if(e.profiles!==void 0&&e.profiles.length>0){t.push("  profiles:");for(let r of e.profiles)t.push(...Kt(r,4))}return`${t.join(`
+`)}
+`}var Ae=[{id:"peak-avoidance",name:"Free pool + DeepSeek official peak avoidance",nameZh:"\u514D\u8D39\u6C60 + DeepSeek \u5B98\u65B9\u9AD8\u5CF0\u907F\u5CF0",description:"Routes to free-best-router first, falls back to deepseek-official (deprioritized during CN peak hours).",descriptionZh:"\u4F18\u5148\u8D70\u514D\u8D39\u6C60 free-best-router\uFF0C\u5DE5\u4F5C\u65E5\u9AD8\u5CF0\u671F\u81EA\u52A8\u5C06 deepseek-official \u964D\u6743\u540E\u7F6E\u3002",message:"Help me refactor this TypeScript router",timeMode:"peak",faults:{},budgetUsed:{},config:{enabled:!0,allowPaidFallback:!0,transientFailureThreshold:2,cooldownMs:6e4,sessionCacheAffinity:!1,notifyOnSwitch:!0,sources:[{id:"free-best-router",provider:"openrouter",tier:"free",priority:1,enabled:!0},{id:"deepseek-official",provider:"deepseek",tier:"paid",priority:2,enabled:!0,schedule:{preset:"cn-deepseek-peak",action:"deprioritize"}}],profiles:[{id:"coding",enabled:!0,keywords:["refactor","typescript","code","fix"],modelBySource:{"free-best-router":"deepseek/deepseek-chat-v3:free","deepseek-official":"deepseek-chat"}}]}},{id:"vertical-escalation",name:"coding -> hard-coding escalation",nameZh:"coding -> hard-coding \u7EB5\u5411\u5347\u7EA7",description:'Sticky routing on coding profile with automatic escalation to hard-coding on 2 failures or "deep-debug".',descriptionZh:"coding \u5F00\u542F\u7C98\u6027\u7F13\u5B58\u8DEF\u7531\uFF0C\u8FDE\u7EED\u5931\u8D25 2 \u6B21\u6216\u547D\u4E2D deep-debug \u5173\u952E\u8BCD\u65F6\u81EA\u52A8\u5347\u7EA7\u81F3 hard-coding\u3002",message:"Please run deep-debug on this race condition",timeMode:"offpeak",faults:{},budgetUsed:{},config:{enabled:!0,allowPaidFallback:!0,transientFailureThreshold:2,cooldownMs:6e4,sessionCacheAffinity:!0,notifyOnSwitch:!0,sources:[{id:"opencode-go",provider:"opencode-go",tier:"subscription",priority:1,enabled:!0},{id:"token-share",provider:"token-share",tier:"paid",priority:2,enabled:!0}],profiles:[{id:"coding",enabled:!0,keywords:["debug","race","code","fix"],sticky:!0,escalateTo:"hard-coding",escalateAfterFailures:2,escalateKeywords:["deep-debug"],modelBySource:{"opencode-go":"mimo-v2.5","token-share":"gpt-5.6-luna"}},{id:"hard-coding",enabled:!0,keywords:["architecture","hard-coding"],sticky:!0,modelBySource:{"opencode-go":"deepseek-r1","token-share":"gpt-5.6-terra"}}]}},{id:"daily-budget-guard",name:"Daily budget guard",nameZh:"\u6BCF\u65E5 Token \u9884\u7B97\u4FDD\u62A4",description:"Blocks a subscription source once its dailyTokenBudget is reached and fails over to backup.",descriptionZh:"\u8BA2\u9605\u6E90\u8FBE\u5230 dailyTokenBudget \u4E0A\u9650\u540E\u81EA\u52A8\u963B\u65AD\uFF08block\uFF09\u5E76\u5207\u6362\u81F3\u5907\u7528\u6E90\u3002",message:"Summarize the design doc",timeMode:"offpeak",faults:{},budgetUsed:{"sub-primary":12e4},config:{enabled:!0,allowPaidFallback:!1,transientFailureThreshold:2,cooldownMs:6e4,budgetAction:"block",dailyTokenBudget:{"sub-primary":1e5},sources:[{id:"sub-primary",provider:"claude-sub",tier:"subscription",priority:1,enabled:!0},{id:"free-backup",provider:"openrouter",tier:"free",priority:2,enabled:!0}],profiles:[{id:"general",enabled:!0,keywords:["summarize","doc","write"],modelBySource:{"sub-primary":"claude-sonnet-4","free-backup":"deepseek/deepseek-chat-v3:free"}}]}}];var Ht=Date.parse("2026-06-15T10:00:00+08:00"),Gt=Date.parse("2026-06-15T20:00:00+08:00"),nt="2026-06-15",Qt=["free","subscription","unlimited","quota","payg","paid","manual","emergency"],J={zh:{title:"Quota Router Simulator",subtitle:"\u96F6\u4F9D\u8D56\u4EA4\u4E92\u5F0F\u591A\u6E90\u914D\u989D\u8DEF\u7531\u6A21\u62DF\u5668 \u2014 \u5B9E\u65F6\u9884\u89C8\u5019\u9009\u94FE\u3001\u5CF0\u8C37\u8C03\u5EA6\u3001\u6545\u969C\u964D\u7EA7\u4E0E\u7EB5\u5411\u5347\u7EA7\u3002",github:"GitHub \u4ED3\u5E93",npm:"npm \u5305",langBtn:"EN",themeLight:"\u6D45\u8272",themeDark:"\u6DF1\u8272",presets:"\u9884\u8BBE\u573A\u666F",sourcesTitle:"\u6210\u672C\u6E90 (Sources)",addSource:"+ \u6DFB\u52A0\u6E90",profilesTitle:"\u4EFB\u52A1\u753B\u50CF (Profiles)",addProfile:"+ \u6DFB\u52A0\u753B\u50CF",scenarioTitle:"\u6A21\u62DF\u573A\u666F (Scenario)",messageLabel:"\u7528\u6237\u6D88\u606F (message)",timeModeLabel:"\u6A21\u62DF\u65F6\u95F4 (now)",timePeak:"\u5DE5\u4F5C\u65E5\u9AD8\u5CF0 (Mon 10:00 CST)",timeOffpeak:"\u5DE5\u4F5C\u65E5\u4F4E\u8C37 (Mon 20:00 CST)",timeHoliday:"\u6CD5\u5B9A\u8282\u5047\u65E5 (holiday override)",allowPaidFallback:"\u5141\u8BB8\u4ED8\u8D39\u515C\u5E95 (allowPaidFallback)",sessionCacheAffinity:"\u4F1A\u8BDD\u7F13\u5B58\u4EB2\u548C (sessionCacheAffinity)",notifyOnSwitch:"\u5207\u6362\u901A\u77E5 (notifyOnSwitch)",thresholdLabel:"\u77AC\u6001\u91CD\u8BD5\u9608\u503C (transientFailureThreshold)",budgetActionLabel:"\u9884\u7B97\u8D85\u9650\u52A8\u4F5C (budgetAction)",stickySourceLabel:"\u7C98\u6027\u7F13\u5B58\u6E90 (stickySourceId)",none:"\u65E0 (none)",dailyBudgetLabel:"\u6BCF\u65E5 Token \u9884\u7B97\u4E0E\u5DF2\u7528\u6A21\u62DF (dailyTokenBudget / used)",addBudget:"+ \u6DFB\u52A0\u9884\u7B97\u89C4\u5219",budgetKeyPlaceholder:"sourceId \u6216 tier",budgetLimitPlaceholder:"\u4E0A\u9650",budgetUsedPlaceholder:"\u5DF2\u7528",moveUp:"\u4E0A\u79FB",moveDown:"\u4E0B\u79FB",remove:"\u5220\u9664",sourceId:"\u6E90 ID",provider:"Provider",tier:"\u5C42\u7EA7 (Tier)",schedulePreset:"\u5CF0\u8C37\u8C03\u5EA6",scheduleNone:"\u65E0 (none)",schedulePeak:"cn-deepseek-peak",scheduleAction:"\u9AD8\u5CF0\u52A8\u4F5C",deprioritize:"deprioritize (\u964D\u6743)",block:"block (\u963B\u65AD)",enabled:"\u542F\u7528",faultInject:"\u6545\u969C\u6CE8\u5165",faultOk:"\u6B63\u5E38 (OK)",fault429:"429 \u9650\u6D41 (RATE_LIMIT)",faultQuota:"\u989D\u5EA6\u8017\u5C3D (QUOTA)",fault401:"\u9274\u6743\u5931\u8D25 (401 AUTH)",fault402:"402 \u8D26\u6237\u914D\u989D (ACCOUNT_QUOTA)",faultContentRefused:"\u5185\u5BB9\u5B89\u5168\u62D2\u7EDD (400 CONTENT_REFUSED)",retryAfter:"Retry-After (\u79D2)",profileId:"\u753B\u50CF ID",keywords:"\u5339\u914D\u5173\u952E\u8BCD (\u9017\u53F7\u5206\u9694)",stickyOverride:"\u7C98\u6027\u8986\u76D6 (sticky)",stickyInherit:"\u7EE7\u627F\u5168\u5C40",stickyOn:"\u5F3A\u5236\u5F00\u542F",stickyOff:"\u5F3A\u5236\u5173\u95ED",escalateTo:"\u7EB5\u5411\u5347\u7EA7\u76EE\u6807 (escalateTo)",escalateAfter:"\u5931\u8D25\u51E0\u6B21\u540E\u5347\u7EA7",escalateKeywords:"\u7ACB\u5373\u5347\u7EA7\u5173\u952E\u8BCD (\u9017\u53F7\u5206\u9694)",modelBySource:"\u5404\u6E90\u6620\u5C04\u6A21\u578B (modelBySource)",resultTitle:"\u8DEF\u7531\u6A21\u62DF\u7ED3\u679C (\u5B9E\u65F6)",matchedProfile:"\u547D\u4E2D\u753B\u50CF",escalatedBadge:"\u5DF2\u7EB5\u5411\u5347\u7EA7",noProfileMatch:"\u672A\u547D\u4E2D\u4EFB\u4F55\u542F\u7528\u7684\u4EFB\u52A1\u753B\u50CF\uFF08\u4FDD\u6301\u9ED8\u8BA4\u8DEF\u7531\uFF09",finalRoute:"\u6700\u7EC8\u8DEF\u7531 (finalRoute)",noFinalRoute:"\u65E0\u53EF\u7528\u8DEF\u7531 (Exhausted / Unmatched)",chainTitle:"\u5019\u9009\u94FE\u5C55\u5F00 (Candidate Chain)",traceTitle:"\u72B6\u6001\u673A\u8F68\u8FF9 (State Trace)",receiptsTitle:"\u8DEF\u7531\u56DE\u6267\u65F6\u95F4\u7EBF (Route Receipts)",configErrors:"\u914D\u7F6E\u6821\u9A8C\u9519\u8BEF",exportTitle:"\u5BFC\u51FA YAML (Export YAML)",copyYaml:"\u590D\u5236 YAML",copied:"\u5DF2\u590D\u5236!",downloadYaml:"\u4E0B\u8F7D quota-router.yaml",priority:"\u4F18\u5148\u7EA7",effPriority:"\u6709\u6548\u4F18\u5148\u7EA7",dragHint:"\u62D6\u62FD\u6392\u5E8F"},en:{title:"Quota Router Simulator",subtitle:"Interactive zero-CDN multi-source quota router simulator \u2014 live chain, peak scheduling, failover & escalation.",github:"GitHub",npm:"npm",langBtn:"\u4E2D\u6587",themeLight:"Light",themeDark:"Dark",presets:"Presets",sourcesTitle:"Cost Sources",addSource:"+ Add Source",profilesTitle:"Task Profiles",addProfile:"+ Add Profile",scenarioTitle:"Scenario",messageLabel:"User Message",timeModeLabel:"Simulated Time (now)",timePeak:"\u5DE5\u4F5C\u65E5\u9AD8\u5CF0 (Mon 10:00 CST)",timeOffpeak:"\u5DE5\u4F5C\u65E5\u4F4E\u8C37 (Mon 20:00 CST)",timeHoliday:"\u6CD5\u5B9A\u8282\u5047\u65E5 (holiday override)",allowPaidFallback:"allowPaidFallback",sessionCacheAffinity:"sessionCacheAffinity",notifyOnSwitch:"notifyOnSwitch",thresholdLabel:"transientFailureThreshold",budgetActionLabel:"budgetAction",stickySourceLabel:"Sticky Source (stickySourceId)",none:"None",dailyBudgetLabel:"Daily Token Budget & Simulated Usage",addBudget:"+ Add Budget Rule",budgetKeyPlaceholder:"sourceId or tier",budgetLimitPlaceholder:"Limit",budgetUsedPlaceholder:"Used",moveUp:"Up",moveDown:"Down",remove:"Remove",sourceId:"Source ID",provider:"Provider",tier:"Tier",schedulePreset:"Schedule",scheduleNone:"None",schedulePeak:"cn-deepseek-peak",scheduleAction:"Peak Action",deprioritize:"deprioritize",block:"block",enabled:"Enabled",faultInject:"Fault Injection",faultOk:"OK",fault429:"429 Rate Limit",faultQuota:"QUOTA Exhausted",fault401:"401 Auth Failed",fault402:"402 / ACCOUNT_QUOTA",faultContentRefused:"400 / CONTENT_REFUSED",retryAfter:"Retry-After (s)",profileId:"Profile ID",keywords:"Keywords (comma-separated)",stickyOverride:"Sticky Override",stickyInherit:"Inherit",stickyOn:"On",stickyOff:"Off",escalateTo:"escalateTo",escalateAfter:"escalateAfterFailures",escalateKeywords:"escalateKeywords (comma-separated)",modelBySource:"modelBySource",resultTitle:"Live Simulation Output",matchedProfile:"Matched Profile",escalatedBadge:"Escalated",noProfileMatch:"No enabled profile matched this message",finalRoute:"Final Route",noFinalRoute:"No route available (Exhausted / Unmatched)",chainTitle:"Expanded Candidate Chain",traceTitle:"State-Machine Trace",receiptsTitle:"Route Receipt Timeline",configErrors:"Config Validation Errors",exportTitle:"Export YAML",copyYaml:"Copy YAML",copied:"Copied!",downloadYaml:"Download quota-router.yaml",priority:"Priority",effPriority:"Effective",dragHint:"Drag to reorder"}};function Q(e){return JSON.parse(JSON.stringify(e))}function Vt(){return typeof window<"u"&&typeof window.matchMedia=="function"&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}var G=Ae[0],f={lang:"zh",theme:Vt(),presetId:G.id,config:Q(G.config),message:G.message,timeMode:G.timeMode,faults:Q(G.faults),budgetUsed:Q(G.budgetUsed),stickySourceId:G.stickySourceId??"",copyFeedback:!1};function it(){document.documentElement.setAttribute("data-theme",f.theme)}function qt(){let e=Q(f.config);if(f.timeMode==="holiday"&&e.sources!==void 0){for(let t of e.sources)if(t.schedule?.preset==="cn-deepseek-peak"){let n=t.schedule.holidays??[];n.includes(nt)||(t.schedule.holidays=[...n,nt])}}return e}function Yt(){return f.timeMode==="offpeak"?Gt:Ht}function ge(e){e.forEach((t,n)=>{t.priority=n+1})}function rt(e){return e.split(",").map(t=>t.trim()).filter(t=>t.length>0)}function a(e,t,...n){let r=document.createElement(e);if(t!==void 0)for(let[i,o]of Object.entries(t))o===void 0||o===!1||(o===!0?r.setAttribute(i,""):r.setAttribute(i,String(o)));for(let i of n)r.append(typeof i=="string"?document.createTextNode(i):i);return r}function Jt(e){switch(e){case"auto":return"badge badge-ok";case"peak-deprioritized":return"badge badge-warn";case"peak-blocked":case"budget-blocked":case"cooling-down":return"badge badge-err";case"skipped-paid":case"manual":case"disabled":return"badge badge-muted"}}function Wt(e){switch(e){case"Healthy":case"Completed":return"stepper-dot ok";case"Retrying":case"HorizontalFallback":return"stepper-dot warn";case"Cooldown":case"Exhausted":return"stepper-dot err";case"VerticalEscalation":return"stepper-dot purple"}}function Zt(e){switch(e){case"selected":case"completed":return"badge badge-ok";case"retried":case"fallback":return"badge badge-warn";case"cooldown":case"failed":case"refused":return"badge badge-err";case"escalated":return"badge badge-purple";default:return"badge badge-info"}}var K=null;function Xt(){let e=J[f.lang],t=f.config.sources??[],n=a("div",{class:"item-list"});t.forEach((i,o)=>{let s=a("div",{class:"item-box",draggable:"true","data-index":o});s.addEventListener("dragstart",p=>{K=o,s.classList.add("dragging"),p.dataTransfer&&(p.dataTransfer.effectAllowed="move",p.dataTransfer.setData("text/plain",String(o)))}),s.addEventListener("dragend",()=>{K=null,s.classList.remove("dragging")}),s.addEventListener("dragover",p=>{p.preventDefault(),K!==null&&K!==o&&s.classList.add("drag-over")}),s.addEventListener("dragleave",()=>{s.classList.remove("drag-over")}),s.addEventListener("drop",p=>{if(p.preventDefault(),s.classList.remove("drag-over"),K===null||K===o)return;let v=f.config.sources??[],[x]=v.splice(K,1);x!==void 0&&(v.splice(o,0,x),ge(v),K=null,N())});let l=a("div",{style:"display:flex;align-items:center;gap:6px;flex-wrap:wrap;"},a("span",{class:"drag-handle",title:e.dragHint,"aria-label":e.dragHint},"\u22EE\u22EE"),a("span",{class:"priority-pill",title:e.priority},`#${i.priority}`),a("strong",{},i.id||"(unnamed)")),u=a("button",{type:"button",class:"btn btn-sm",disabled:o===0,"aria-label":`${e.moveUp} ${i.id}`},"\u2191");u.addEventListener("click",()=>{let p=f.config.sources??[];if(o<=0)return;let v=p[o-1];p[o-1]=p[o],p[o]=v,ge(p),N()});let c=a("button",{type:"button",class:"btn btn-sm",disabled:o===t.length-1,"aria-label":`${e.moveDown} ${i.id}`},"\u2193");c.addEventListener("click",()=>{let p=f.config.sources??[];if(o>=p.length-1)return;let v=p[o+1];p[o+1]=p[o],p[o]=v,ge(p),N()});let b=a("button",{type:"button",class:"btn btn-sm btn-danger",disabled:t.length<=1,"aria-label":`${e.remove} ${i.id}`},e.remove);b.addEventListener("click",()=>{let p=f.config.sources??[],v=p.splice(o,1)[0];if(ge(p),v!==void 0){delete f.faults[v.id];for(let x of f.config.profiles??[])delete x.modelBySource[v.id]}N()});let w=a("div",{style:"display:flex;align-items:center;gap:4px;"},u,c,b);s.append(a("div",{class:"item-box-head"},l,w));let A=a("input",{type:"text",value:i.id,"aria-label":e.sourceId});A.addEventListener("change",()=>{let p=i.id,v=A.value.trim();if(v.length!==0){if(i.id=v,p!==v){f.faults[p]!==void 0&&(f.faults[v]=f.faults[p],delete f.faults[p]);for(let x of f.config.profiles??[])Object.prototype.hasOwnProperty.call(x.modelBySource,p)&&(x.modelBySource[v]=x.modelBySource[p],delete x.modelBySource[p])}N()}});let g=a("input",{type:"text",value:i.provider,"aria-label":e.provider});g.addEventListener("input",()=>{i.provider=g.value,F()});let y=a("select",{"aria-label":e.tier});for(let p of Qt){let v=a("option",{value:p,selected:i.tier===p},p);y.append(v)}y.addEventListener("change",()=>{i.tier=y.value,F()});let m=i.schedule?.preset==="cn-deepseek-peak"?"cn-deepseek-peak":"none",O=a("select",{"aria-label":e.schedulePreset});O.append(a("option",{value:"none",selected:m==="none"},e.scheduleNone),a("option",{value:"cn-deepseek-peak",selected:m==="cn-deepseek-peak"},e.schedulePeak)),O.addEventListener("change",()=>{O.value==="none"?delete i.schedule:i.schedule={preset:"cn-deepseek-peak",action:i.schedule?.action??"deprioritize"},N()});let h=a("select",{"aria-label":e.scheduleAction,disabled:m==="none"}),E=i.schedule?.action??"deprioritize";h.append(a("option",{value:"deprioritize",selected:E==="deprioritize"},e.deprioritize),a("option",{value:"block",selected:E==="block"},e.block)),h.addEventListener("change",()=>{i.schedule!==void 0&&(i.schedule.action=h.value,F())});let $=a("input",{type:"checkbox",checked:i.enabled!==!1,"aria-label":`${e.enabled} ${i.id}`});$.addEventListener("change",()=>{i.enabled=$.checked,F()});let k=a("div",{class:"form-grid"},a("label",{class:"field"},a("span",{class:"field-label"},e.sourceId),A),a("label",{class:"field"},a("span",{class:"field-label"},e.provider),g),a("label",{class:"field"},a("span",{class:"field-label"},e.tier),y),a("label",{class:"field"},a("span",{class:"field-label"},e.schedulePreset),O),a("label",{class:"field"},a("span",{class:"field-label"},e.scheduleAction),h),a("label",{class:"checkbox-label",style:"align-self:end;padding-bottom:4px;"},$,a("span",{},e.enabled)));s.append(k);let S=f.faults[i.id]??{kind:"ok"},L=a("select",{"aria-label":`${e.faultInject} ${i.id}`});L.append(a("option",{value:"ok",selected:S.kind==="ok"},e.faultOk),a("option",{value:"rate_limit",selected:S.kind==="rate_limit"},e.fault429),a("option",{value:"quota",selected:S.kind==="quota"},e.faultQuota),a("option",{value:"auth",selected:S.kind==="auth"},e.fault401),a("option",{value:"402",selected:S.kind==="402"},e.fault402),a("option",{value:"content_refused",selected:S.kind==="content_refused"},e.faultContentRefused)),L.addEventListener("change",()=>{let p=L.value,v=f.faults[i.id];f.faults[i.id]={kind:p,...p==="rate_limit"&&v?.retryAfterSeconds!==void 0?{retryAfterSeconds:v.retryAfterSeconds}:{}},N()});let I=a("div",{class:"fault-row"},a("label",{},`${e.faultInject}:`),L);if(S.kind==="rate_limit"){let p=a("input",{type:"number",min:"0",step:"1",placeholder:"60",value:S.retryAfterSeconds!==void 0?String(S.retryAfterSeconds):"","aria-label":`${e.retryAfter} ${i.id}`});p.addEventListener("input",()=>{let v=Number(p.value),x=f.faults[i.id]??{kind:"rate_limit"};p.value.trim()!==""&&Number.isFinite(v)&&v>0?x.retryAfterSeconds=v:delete x.retryAfterSeconds,f.faults[i.id]=x,F()}),I.append(a("label",{},e.retryAfter),p)}s.append(I),n.append(s)});let r=a("button",{type:"button",class:"btn btn-sm"},e.addSource);return r.addEventListener("click",()=>{let i=f.config.sources??(f.config.sources=[]),o=`source-${i.length+1}`;i.push({id:o,provider:"openai",tier:"subscription",priority:i.length+1,enabled:!0});for(let s of f.config.profiles??[])s.modelBySource[o]="gpt-4o-mini";N()}),a("section",{class:"card"},a("div",{class:"card-header"},a("h2",{class:"card-title"},e.sourcesTitle),r),n)}function en(){let e=J[f.lang],t=f.config.profiles??[],n=f.config.sources??[],r=a("div",{class:"item-list"});t.forEach((o,s)=>{let l=a("div",{class:"item-box"}),u=a("button",{type:"button",class:"btn btn-sm btn-danger",disabled:t.length<=1,"aria-label":`${e.remove} ${o.id}`},e.remove);u.addEventListener("click",()=>{(f.config.profiles??[]).splice(s,1),N()}),l.append(a("div",{class:"item-box-head"},a("strong",{},o.id||"(unnamed)"),u));let c=a("input",{type:"text",value:o.id,"aria-label":e.profileId});c.addEventListener("change",()=>{o.id=c.value.trim(),N()});let b=a("input",{type:"text",value:o.keywords.join(", "),"aria-label":e.keywords});b.addEventListener("input",()=>{o.keywords=rt(b.value),F()});let w=a("select",{"aria-label":e.stickyOverride}),A=o.sticky===void 0?"inherit":o.sticky?"on":"off";w.append(a("option",{value:"inherit",selected:A==="inherit"},e.stickyInherit),a("option",{value:"on",selected:A==="on"},e.stickyOn),a("option",{value:"off",selected:A==="off"},e.stickyOff)),w.addEventListener("change",()=>{w.value==="inherit"?delete o.sticky:o.sticky=w.value==="on",F()});let g=a("select",{"aria-label":e.escalateTo});g.append(a("option",{value:"",selected:!o.escalateTo},e.none));for(let h of t)h.id!==o.id&&g.append(a("option",{value:h.id,selected:o.escalateTo===h.id},h.id));g.addEventListener("change",()=>{g.value===""?delete o.escalateTo:o.escalateTo=g.value,F()});let y=a("input",{type:"number",min:"1",step:"1",value:String(o.escalateAfterFailures??2),"aria-label":e.escalateAfter});y.addEventListener("input",()=>{let h=Number(y.value);Number.isSafeInteger(h)&&h>=1&&(o.escalateAfterFailures=h),F()});let m=a("input",{type:"text",value:(o.escalateKeywords??[]).join(", "),"aria-label":e.escalateKeywords});m.addEventListener("input",()=>{let h=rt(m.value);h.length===0?delete o.escalateKeywords:o.escalateKeywords=h,F()}),l.append(a("div",{class:"form-grid"},a("label",{class:"field"},a("span",{class:"field-label"},e.profileId),c),a("label",{class:"field"},a("span",{class:"field-label"},e.keywords),b),a("label",{class:"field"},a("span",{class:"field-label"},e.stickyOverride),w),a("label",{class:"field"},a("span",{class:"field-label"},e.escalateTo),g),a("label",{class:"field"},a("span",{class:"field-label"},e.escalateAfter),y),a("label",{class:"field"},a("span",{class:"field-label"},e.escalateKeywords),m)));let O=a("div",{class:"model-map-grid"});for(let h of n){let E=o.modelBySource[h.id],$=typeof E=="string"?E:E?.model??"",k=a("input",{type:"text",value:$,placeholder:"(unmapped)","aria-label":`${h.id} model`});k.addEventListener("input",()=>{let S=k.value.trim();S.length===0?delete o.modelBySource[h.id]:o.modelBySource[h.id]=S,F()}),O.append(a("label",{class:"field"},a("span",{class:"field-label"},h.id),k))}l.append(a("div",{class:"field"},a("span",{class:"field-label"},e.modelBySource),O)),r.append(l)});let i=a("button",{type:"button",class:"btn btn-sm"},e.addProfile);return i.addEventListener("click",()=>{let o=f.config.profiles??(f.config.profiles=[]),s={};for(let l of n)s[l.id]="deepseek-chat";o.push({id:`profile-${o.length+1}`,enabled:!0,keywords:["task"],modelBySource:s}),N()}),a("section",{class:"card"},a("div",{class:"card-header"},a("h2",{class:"card-title"},e.profilesTitle),i),r)}function tn(){let e=J[f.lang],t=f.config.sources??[],n=a("input",{type:"text",value:f.message,"aria-label":e.messageLabel});n.addEventListener("input",()=>{f.message=n.value,F()});let r=[{value:"peak",label:e.timePeak},{value:"offpeak",label:e.timeOffpeak},{value:"holiday",label:e.timeHoliday}],i=a("div",{class:"radio-group",role:"radiogroup","aria-label":e.timeModeLabel});for(let m of r){let O=a("input",{type:"radio",name:"time-mode",value:m.value,checked:f.timeMode===m.value});O.addEventListener("change",()=>{O.checked&&(f.timeMode=m.value,F())}),i.append(a("label",{class:"radio-pill"},O,a("span",{},m.label)))}let o=a("input",{type:"checkbox",checked:f.config.allowPaidFallback===!0});o.addEventListener("change",()=>{f.config.allowPaidFallback=o.checked,F()});let s=a("input",{type:"checkbox",checked:f.config.sessionCacheAffinity===!0});s.addEventListener("change",()=>{f.config.sessionCacheAffinity=s.checked,F()});let l=a("input",{type:"checkbox",checked:f.config.notifyOnSwitch===!0});l.addEventListener("change",()=>{f.config.notifyOnSwitch=l.checked,F()});let u=a("input",{type:"number",min:"1",step:"1",value:String(f.config.transientFailureThreshold??2),"aria-label":e.thresholdLabel});u.addEventListener("input",()=>{let m=Number(u.value);Number.isSafeInteger(m)&&m>=1&&(f.config.transientFailureThreshold=m),F()});let c=a("select",{"aria-label":e.budgetActionLabel}),b=f.config.budgetAction??"block";c.append(a("option",{value:"block",selected:b==="block"},"block"),a("option",{value:"warn",selected:b==="warn"},"warn")),c.addEventListener("change",()=>{f.config.budgetAction=c.value,F()});let w=a("select",{"aria-label":e.stickySourceLabel});w.append(a("option",{value:"",selected:f.stickySourceId===""},e.none));for(let m of t)w.append(a("option",{value:m.id,selected:f.stickySourceId===m.id},m.id));w.addEventListener("change",()=>{f.stickySourceId=w.value,F()});let A=Object.entries(f.config.dailyTokenBudget??{}),g=a("div",{class:"budget-rows"});for(let[m,O]of A){let h=a("input",{type:"text",value:m,placeholder:e.budgetKeyPlaceholder,"aria-label":e.budgetKeyPlaceholder});h.addEventListener("change",()=>{let S=h.value.trim();if(!S||S===m)return;let L=f.config.dailyTokenBudget??(f.config.dailyTokenBudget={});L[S]=L[m]??O,delete L[m],f.budgetUsed[m]!==void 0&&(f.budgetUsed[S]=f.budgetUsed[m],delete f.budgetUsed[m]),N()});let E=a("input",{type:"number",min:"0",step:"1000",value:String(O),placeholder:e.budgetLimitPlaceholder,"aria-label":`${m} ${e.budgetLimitPlaceholder}`});E.addEventListener("input",()=>{let S=Number(E.value);if(Number.isFinite(S)&&S>=0){let L=f.config.dailyTokenBudget??(f.config.dailyTokenBudget={});L[m]=Math.floor(S),F()}});let $=a("input",{type:"number",min:"0",step:"1000",value:String(f.budgetUsed[m]??0),placeholder:e.budgetUsedPlaceholder,"aria-label":`${m} ${e.budgetUsedPlaceholder}`});$.addEventListener("input",()=>{let S=Number($.value);Number.isFinite(S)&&S>=0&&(f.budgetUsed[m]=Math.floor(S),F())});let k=a("button",{type:"button",class:"btn btn-sm btn-danger"},e.remove);k.addEventListener("click",()=>{f.config.dailyTokenBudget!==void 0&&delete f.config.dailyTokenBudget[m],delete f.budgetUsed[m],N()}),g.append(a("div",{class:"budget-row"},h,E,$,k))}let y=a("button",{type:"button",class:"btn btn-sm"},e.addBudget);return y.addEventListener("click",()=>{let m=f.config.dailyTokenBudget??(f.config.dailyTokenBudget={}),O=t[0]?.id??"subscription",h=m[O]===void 0?O:`source-${Object.keys(m).length+1}`;m[h]=1e5,N()}),a("section",{class:"card"},a("h2",{class:"card-title"},e.scenarioTitle),a("label",{class:"field"},a("span",{class:"field-label"},e.messageLabel),n),a("div",{class:"field"},a("span",{class:"field-label"},e.timeModeLabel),i),a("div",{class:"toggle-grid"},a("label",{class:"checkbox-label"},o,a("span",{},e.allowPaidFallback)),a("label",{class:"checkbox-label"},s,a("span",{},e.sessionCacheAffinity)),a("label",{class:"checkbox-label"},l,a("span",{},e.notifyOnSwitch))),a("div",{class:"form-grid"},a("label",{class:"field"},a("span",{class:"field-label"},e.thresholdLabel),u),a("label",{class:"field"},a("span",{class:"field-label"},e.budgetActionLabel),c),a("label",{class:"field"},a("span",{class:"field-label"},e.stickySourceLabel),w)),a("div",{class:"field"},a("div",{class:"card-header"},a("span",{class:"field-label"},e.dailyBudgetLabel),y),g))}function ot(){let e=J[f.lang],t=qt(),n=et({config:t,message:f.message,now:Yt(),faults:f.faults,budgetUsed:f.budgetUsed,...f.stickySourceId?{stickySourceId:f.stickySourceId}:{}}),r=a("section",{class:"card","aria-live":"polite"},a("h2",{class:"card-title"},e.resultTitle));if(n.errors.length>0){let u=a("ul");for(let c of n.errors)u.append(a("li",{},c));return r.append(a("div",{class:"error-box",role:"alert"},a("strong",{},e.configErrors),u)),r}let i=a("div",{class:"summary-row"});n.profileId!==void 0?(i.append(a("span",{class:"badge badge-info"},`${e.matchedProfile}: ${n.profileId}`)),n.escalatedFrom!==void 0&&i.append(a("span",{class:"badge badge-purple"},`${e.escalatedBadge}: ${n.escalatedFrom} -> ${n.profileId}`))):i.append(a("span",{class:"badge badge-muted"},e.noProfileMatch)),r.append(i),r.append(a("div",{class:"field"},a("span",{class:"field-label"},e.finalRoute),a("div",{class:"final-route-box"},n.finalRoute??e.noFinalRoute)));let o=a("div",{class:"chain-list"});if(n.chain.length===0)o.append(a("p",{class:"empty-hint"},"\u2014"));else for(let u of n.chain){let c=u.effectivePriority===u.priority?`p${u.priority}`:`p${u.priority} -> p${u.effectivePriority}`;o.append(a("div",{class:"chain-row"},a("div",{class:"chain-main"},a("span",{class:"chain-source"},`${u.sourceId} (${u.tier})`),a("span",{class:"chain-route"},`${u.provider}/${u.model}`)),a("div",{class:"chain-meta"},a("span",{class:"badge badge-muted",title:e.effPriority},c),a("span",{class:Jt(u.status)},u.status))))}r.append(a("div",{class:"field"},a("span",{class:"field-label"},e.chainTitle),o));let s=a("ol",{class:"stepper"});if(n.trace.length===0)s.append(a("li",{class:"empty-hint"},"\u2014"));else for(let u of n.trace)s.append(a("li",{class:"stepper-item"},a("span",{class:Wt(u.state),"aria-hidden":"true"}),a("div",{class:"stepper-head"},a("span",{},u.state),...u.sourceId?[a("span",{class:"badge badge-muted mono"},u.sourceId)]:[]),a("div",{class:"stepper-detail"},u.detail)));r.append(a("div",{class:"field"},a("span",{class:"field-label"},e.traceTitle),s));let l=a("ul",{class:"receipt-list"});if(n.receipts.length===0)l.append(a("li",{class:"empty-hint"},"\u2014"));else for(let u of n.receipts)l.append(a("li",{class:"receipt-item"},a("span",{class:Zt(u.eventType)},u.eventType),a("span",{class:"mono"},u.profileId),...u.route?[a("span",{class:"mono"},u.route)]:[],...u.failureCode?[a("span",{class:"badge badge-err"},u.failureCode)]:[],...u.cooldownMs!==void 0?[a("span",{class:"badge badge-muted"},`${Math.round(u.cooldownMs/1e3)}s`)]:[]));return r.append(a("div",{class:"field"},a("span",{class:"field-label"},e.receiptsTitle),l)),r}function st(){let e=J[f.lang],t=tt(f.config),n=a("button",{type:"button",class:"btn btn-sm btn-primary"},f.copyFeedback?e.copied:e.copyYaml);n.addEventListener("click",()=>{typeof navigator<"u"&&navigator.clipboard&&navigator.clipboard.writeText(t).then(()=>{f.copyFeedback=!0,Oe(),window.setTimeout(()=>{f.copyFeedback=!1,Oe()},1600)})});let r=a("button",{type:"button",class:"btn btn-sm"},e.downloadYaml);return r.addEventListener("click",()=>{let i=new Blob([t],{type:"text/yaml;charset=utf-8"}),o=URL.createObjectURL(i),s=a("a",{href:o,download:"quota-router.yaml"});document.body.append(s),s.click(),s.remove(),URL.revokeObjectURL(o)}),a("section",{class:"card"},a("div",{class:"card-header"},a("h2",{class:"card-title"},e.exportTitle),a("div",{style:"display:flex;gap:8px;flex-wrap:wrap;"},n,r)),a("pre",{class:"yaml-pre"},t))}function nn(){let e=J[f.lang],t=a("button",{type:"button",class:"btn btn-sm","aria-label":"Toggle language"},e.langBtn);t.addEventListener("click",()=>{f.lang=f.lang==="zh"?"en":"zh",document.documentElement.lang=f.lang==="zh"?"zh-CN":"en",N()});let n=a("button",{type:"button",class:"btn btn-sm","aria-label":"Toggle theme"},f.theme==="dark"?e.themeLight:e.themeDark);n.addEventListener("click",()=>{f.theme=f.theme==="dark"?"light":"dark",it(),N()});let r=a("div",{class:"header-top"},a("div",{class:"header-title-wrap"},a("h1",{},e.title),a("p",{class:"header-subtitle"},e.subtitle)),a("div",{class:"header-actions"},a("a",{class:"ext-link",href:"https://github.com/Liyuk/dsh-quota-router",target:"_blank",rel:"noopener noreferrer"},e.github),a("a",{class:"ext-link",href:"https://www.npmjs.com/package/@liyuk/dsh-quota-router",target:"_blank",rel:"noopener noreferrer"},e.npm),t,n)),i=a("div",{class:"preset-bar"},a("span",{class:"preset-label"},`${e.presets}:`));for(let o of Ae){let s=f.lang==="zh"?o.nameZh:o.name,l=a("button",{type:"button",class:`preset-btn${f.presetId===o.id?" active":""}`,title:f.lang==="zh"?o.descriptionZh:o.description},s);l.addEventListener("click",()=>{f.presetId=o.id,f.config=Q(o.config),f.message=o.message,f.timeMode=o.timeMode,f.faults=Q(o.faults),f.budgetUsed=Q(o.budgetUsed),f.stickySourceId=o.stickySourceId??"",N()}),i.append(l)}return a("header",{class:"app-header"},r,i)}var oe=null,he=null;function F(){oe!==null&&oe.replaceChildren(ot()),Oe()}function Oe(){if(he!==null){let e=st();he.replaceChildren(...Array.from(e.childNodes))}}function N(){let e=document.getElementById("app");if(e===null)return;let t=a("div",{class:"col-left"},Xt(),en(),tn());oe=a("div",{class:"col-right"});let n=ot();oe.append(n),he=st();let r=a("div",{class:"app-shell"},nn(),a("main",{class:"main-grid"},t,oe),he);e.replaceChildren(r)}it();typeof document<"u"&&(document.documentElement.lang=f.lang==="zh"?"zh-CN":"en",document.readyState==="loading"?document.addEventListener("DOMContentLoaded",N):N());})();
+</script>
+</body>
+</html>

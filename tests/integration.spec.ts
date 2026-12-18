@@ -112,8 +112,8 @@ describe('DSH event integration', () => {
     expect(harness.tool.output.schema).toEqual({ type: 'object' })
     expect(harness.tool.output.render({}, { ok: true })).toEqual([{ type: 'text', text: '{"ok":true}' }])
     const status = await harness.tool.execute({})
-    expect(status.ledger.receipts.receipts).toHaveLength(2)
-    expect(status.ledger.receipts.receipts.map((receipt: any) => receipt.type)).toEqual(['selected', 'fallback'])
+    expect(status.ledger.receipts.receipts).toHaveLength(3)
+    expect(status.ledger.receipts.receipts.map((receipt: any) => receipt.type)).toEqual(['selected', 'cooldown', 'fallback'])
     expect(status.ledger.receipts.receipts.every((receipt: any) => typeof receipt.routeDecisionFingerprint === 'string' && receipt.routeDecisionFingerprint.length === 64)).toBe(true)
     dispose()
   })
@@ -328,6 +328,7 @@ describe('DSH event integration', () => {
         sessionCacheAffinity: true,
         transientFailureThreshold: 1,
         cooldownMs: 60_000,
+        stableCooldownMs: 0,
         profiles: [
           { id: 'coding', keywords: ['bug'], modelBySource: { 'opencode-go': 'mimo-v2.5', 'token-share': 'gpt-5.6-luna' } },
         ],

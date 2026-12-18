@@ -7,7 +7,7 @@ import { BudgetTracker } from './budget.ts'
 import { Config, resolveConfig } from './config.ts'
 import { Ledger } from './ledger.ts'
 import { createFingerprint, createRouteFingerprint, type FingerprintValue } from './fingerprint.ts'
-import { classifyFailure, initialDecision, matchProfile, nextDecision, resolveCooldownMs, routeKey } from './router.ts'
+import { classifyFailure, initialDecision, isRefusalFailure, matchProfile, nextDecision, resolveCooldownMs, routeKey } from './router.ts'
 import { effectiveCandidateOrder, isInPeakWindow, isScheduleBlocked } from './schedule.ts'
 import { QUOTA_ROUTER_NAMESPACE } from './shared.ts'
 import { registerBundledSkill } from './skill.ts'
@@ -207,6 +207,7 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
   const transientFailures = new Map<string, number>()
   const validated = new Map<string, RouteTarget>()
   const stickyRoutes = new Map<string, string>()
+  const stickySessionHeaders = new Map<string, { provider: string; model: string; headerName: string }>()
   const usageRoutes = new Map<string, Map<string, { sourceId: string; tier: SourceTier }>>()
   const usageSteps = new Set<string>()
   let ledger = new Ledger(activeConfig.ledgerLimit)
@@ -237,6 +238,15 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       const oldest = stickyRoutes.keys().next().value as string | undefined
       if (oldest === undefined) break
       stickyRoutes.delete(oldest)
+    }
+  }
+  const setStickySessionHeader = (sessionId: string, binding: { provider: string; model: string; headerName: string }): void => {
+    stickySessionHeaders.delete(sessionId)
+    stickySessionHeaders.set(sessionId, binding)
+    while (stickySessionHeaders.size > STICKY_LIMIT) {
+      const oldest = stickySessionHeaders.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      stickySessionHeaders.delete(oldest)
     }
   }
 
@@ -459,7 +469,13 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       if (oldest === undefined) break
       agentState.turns.delete(oldest)
     }
-    rememberUsage(String(agent.session.id), turnKey(decision.turn), candidate.sourceId, state.decision.sourceTier)
+    const sessionId = String(agent.session.id)
+    if (isStickyEnabled(profile) && candidate.sessionPinHeader !== undefined) {
+      setStickySessionHeader(sessionId, { provider: target.provider, model: target.model, headerName: candidate.sessionPinHeader })
+    } else {
+      stickySessionHeaders.delete(sessionId)
+    }
+    rememberUsage(sessionId, turnKey(decision.turn), candidate.sourceId, state.decision.sourceTier)
     ensureSubagentSelection(agent)
     applySelection(agent, target)
     record(agent, state, reason, failureCode)
@@ -575,13 +591,27 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       state = rebound
     }
     if (payload.provider !== undefined && payload.provider !== state.decision.selection.provider) return next()
-    state.failures = (state.failures ?? 0) + 1
     const kind = classifyFailure(payload.failure)
     if (kind === 'other') {
-      appendRouteReceipt(payload.agent, state, 'failed', { ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
+      appendRouteReceipt(payload.agent, state, isRefusalFailure(payload.failure) ? 'refused' : 'failed', { ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
       return next()
     }
+    state.failures = (state.failures ?? 0) + 1
     let retriedBelowThreshold = false
+    if (kind === 'stable' && activeConfig.stableCooldownMs > 0) {
+      const currentCandidate = state.profile.candidates[state.decision.candidateIndex]
+      if (currentCandidate !== undefined) {
+        const route = healthKey(currentCandidate)
+        endExpiredCooldown(route)
+        if (!cooldowns.has(route)) {
+          const cooldownDuration = resolveCooldownMs(payload.failure, activeConfig.stableCooldownMs)
+          const until = Date.now() + cooldownDuration
+          cooldowns.set(route, until)
+          ledger.recordCooldown({ route, until, state: 'opened', agentId: String(payload.agent.id), profileId: state.profile.id, candidateIndex: state.decision.candidateIndex, ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
+          appendRouteReceipt(payload.agent, state, 'cooldown', { ...(payload.failure.code === undefined ? {} : { failureCode: payload.failure.code }) })
+        }
+      }
+    }
     if (kind === 'transient') {
       const currentCandidate = state.profile.candidates[state.decision.candidateIndex]
       if (currentCandidate === undefined) return next()
@@ -751,12 +781,38 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
     if (routeMap.size === 0) usageRoutes.delete(sessionId)
   }
 
+  const onPiAiRequestHeaders = (
+    request: { provider?: string; model?: string; sessionId?: unknown; purpose?: unknown },
+    next: () => { has(name: string): boolean; set(name: string, value: string): void },
+  ) => {
+    const out = next()
+    if (!activeConfig.enabled || request.purpose !== undefined || request.sessionId === undefined) {
+      return out
+    }
+    const rawId = String(request.sessionId).trim()
+    if (rawId.length === 0) return out
+    const binding = stickySessionHeaders.get(rawId)
+    if (
+      binding !== undefined
+      && binding.provider === request.provider
+      && binding.model === request.model
+      && !out.has(binding.headerName)
+    ) {
+      const headerValue = /^[A-Za-z0-9._:-]{1,128}$/.test(rawId)
+        ? rawId
+        : createFingerprint(rawId).slice(0, 64)
+      out.set(binding.headerName, headerValue)
+    }
+    return out
+  }
+
   const anyCtx = ctx as unknown as { on(event: string, handler: (...args: never[]) => unknown): () => void; tools: { register(tool: unknown): () => void } }
   const disposePreStep = anyCtx.on('agent/pre-step', onPreStep as never)
   const disposeFailure = anyCtx.on('agent/request-error', onFailure as never)
   const disposeRequest = anyCtx.on('agent/request', onRequest as never)
   const disposeSessionEvent = anyCtx.on('session/event', onSessionEvent as never)
   const disposeTurnStopping = anyCtx.on('agent/turn-stopping', onTurnStopping as never)
+  const disposePiAiRequestHeaders = anyCtx.on('llm-pi-ai/request-headers', onPiAiRequestHeaders as never)
   const disposeStatus = anyCtx.tools.register({
     name: 'quota_router_status',
     description: 'Show quota-router decisions, source-tier usage and active route cooldowns.',
@@ -794,6 +850,7 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
       configGeneration += 1
       clearAgentRoutes()
       stickyRoutes.clear()
+      stickySessionHeaders.clear()
       cooldowns.clear()
       transientFailures.clear()
       ledger.resize(activeConfig.ledgerLimit)
@@ -812,9 +869,10 @@ export function apply(ctx: Context, rawConfig: QuotaRouterConfig = {}): () => vo
   })
   const disposeAdaptersUpdated = anyCtx.on('llm/adapters-updated', () => { startValidation() })
   return () => {
-    disposePreStep(); disposeFailure(); disposeRequest(); disposeSessionEvent(); disposeTurnStopping(); disposeStatus(); disposeWatch?.(); disposeSettingsUpdated(); disposeAdaptersUpdated(); disposeSettingsUi?.(); disposeBundledSkill()
+    disposePreStep(); disposeFailure(); disposeRequest(); disposeSessionEvent(); disposeTurnStopping(); disposePiAiRequestHeaders(); disposeStatus(); disposeWatch?.(); disposeSettingsUpdated(); disposeAdaptersUpdated(); disposeSettingsUi?.(); disposeBundledSkill()
     validationAbort.abort()
     stickyRoutes.clear()
+    stickySessionHeaders.clear()
     usageRoutes.clear()
     void budgetTracker.flush()
     for (const dispose of [...selectionDisposers]) dispose()

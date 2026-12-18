@@ -26,6 +26,7 @@ const BUDGET_ACTIONS: readonly BudgetAction[] = ['block', 'warn']
 const START_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 const END_TIME_RE = /^(([01]\d|2[0-3]):[0-5]\d|24:00)$/
 const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/
+const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/
 
 const scheduleWindowSchema = z.object({
   days: z.array(z.number()),
@@ -52,6 +53,7 @@ const sourceSchema = z.object({
   enabled: z.boolean().default(true),
   autoEligible: z.boolean().default(true),
   schedule: scheduleSchema,
+  sessionPinHeader: z.string(),
 })
 
 const profileSchema = z.object({
@@ -75,6 +77,7 @@ export const Config = z.object({
   matchCase: z.boolean().default(false).volatile(),
   transientFailureThreshold: z.number().default(2).volatile(),
   cooldownMs: z.number().default(60_000).volatile(),
+  stableCooldownMs: z.number().default(900_000).volatile(),
   ledgerLimit: z.number().default(200).volatile(),
   allowPaidFallback: z.boolean().default(false).volatile(),
   sessionCacheAffinity: z.boolean().default(false).volatile(),
@@ -199,19 +202,33 @@ function source(raw: SourceConfig, index: number, ids: Set<string>, allowPaidFal
   if (!Number.isSafeInteger(raw.priority) || raw.priority < 1) {
     throw new QuotaRouterError('CONFIG', `${path}.priority must be a positive integer`)
   }
+  const provider = text(raw.provider, `${path}.provider`)
   const tierValue = tier(raw.tier, `${path}.tier`)
   const enabled = raw.enabled !== false
   const autoEligible = enabled && raw.autoEligible !== false && tierValue !== 'manual' && tierValue !== 'emergency' && (tierValue !== 'paid' || allowPaidFallback)
   const schedule = resolveSchedule(raw.schedule, `${path}.schedule`)
+  let sessionPinHeader: string | undefined
+  if (raw.sessionPinHeader === undefined) {
+    sessionPinHeader = provider === 'free-best-router' ? 'x-free-router-session' : undefined
+  } else {
+    const trimmed = raw.sessionPinHeader.trim()
+    if (trimmed.length > 0) {
+      if (!HEADER_NAME_RE.test(trimmed)) {
+        throw new QuotaRouterError('CONFIG', `${path}.sessionPinHeader must match /^[A-Za-z0-9-]+$/`)
+      }
+      sessionPinHeader = trimmed.toLowerCase()
+    }
+  }
   return {
     id,
-    provider: text(raw.provider, `${path}.provider`),
+    provider,
     name: raw.name?.trim() || id,
     tier: tierValue,
     priority: raw.priority,
     enabled,
     autoEligible,
     ...(schedule === undefined ? {} : { schedule }),
+    ...(sessionPinHeader === undefined ? {} : { sessionPinHeader }),
   }
 }
 
@@ -286,9 +303,11 @@ export function resolveConfig(raw: QuotaRouterConfig = {}): ResolvedQuotaRouterC
   raw = unwrapConfig(raw)
   const threshold = raw.transientFailureThreshold ?? 2
   const cooldownMs = raw.cooldownMs ?? 60_000
+  const stableCooldownMs = raw.stableCooldownMs ?? 900_000
   const ledgerLimit = raw.ledgerLimit ?? 200
   if (!Number.isSafeInteger(threshold) || threshold < 1) throw new QuotaRouterError('CONFIG', 'transientFailureThreshold must be a positive integer')
   if (!Number.isFinite(cooldownMs) || cooldownMs < 1) throw new QuotaRouterError('CONFIG', 'cooldownMs must be positive')
+  if (!Number.isFinite(stableCooldownMs) || stableCooldownMs < 0) throw new QuotaRouterError('CONFIG', 'stableCooldownMs must be a non-negative finite number')
   if (!Number.isSafeInteger(ledgerLimit) || ledgerLimit < 1) throw new QuotaRouterError('CONFIG', 'ledgerLimit must be a positive integer')
 
   const dailyTokenBudget: Record<string, number> = {}
@@ -379,6 +398,7 @@ export function resolveConfig(raw: QuotaRouterConfig = {}): ResolvedQuotaRouterC
         priority: source.priority,
         autoEligible: source.autoEligible,
         ...(source.schedule === undefined ? {} : { schedule: source.schedule }),
+        ...(source.sessionPinHeader === undefined ? {} : { sessionPinHeader: source.sessionPinHeader }),
       }
     })
     resolved.candidates = candidates
@@ -389,6 +409,7 @@ export function resolveConfig(raw: QuotaRouterConfig = {}): ResolvedQuotaRouterC
     matchCase: raw.matchCase === true,
     transientFailureThreshold: threshold,
     cooldownMs,
+    stableCooldownMs,
     ledgerLimit,
     allowPaidFallback,
     sessionCacheAffinity: raw.sessionCacheAffinity === true,

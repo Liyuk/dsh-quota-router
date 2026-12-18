@@ -34,6 +34,7 @@ export type SourceConfig = {
     enabled?: boolean;
     autoEligible?: boolean;
     schedule?: SourceScheduleConfig;
+    sessionPinHeader?: string;
 };
 export type ProfileConfig = {
     id: string;
@@ -51,6 +52,7 @@ export type QuotaRouterConfig = {
     matchCase?: boolean;
     transientFailureThreshold?: number;
     cooldownMs?: number;
+    stableCooldownMs?: number;
     ledgerLimit?: number;
     allowPaidFallback?: boolean;
     sessionCacheAffinity?: boolean;
@@ -81,7 +83,7 @@ export interface SettingsCatalog {
 type SettingsProps = {
     catalog: SettingsCatalog;
 };
-export type Draft = Required<Pick<QuotaRouterConfig, 'enabled' | 'matchCase' | 'transientFailureThreshold' | 'cooldownMs' | 'ledgerLimit' | 'allowPaidFallback' | 'sessionCacheAffinity' | 'notifyOnSwitch' | 'dailyTokenBudget' | 'budgetAction' | 'budgetTimezone' | 'sources' | 'profiles'>> & {
+export type Draft = Required<Pick<QuotaRouterConfig, 'enabled' | 'matchCase' | 'transientFailureThreshold' | 'cooldownMs' | 'stableCooldownMs' | 'ledgerLimit' | 'allowPaidFallback' | 'sessionCacheAffinity' | 'notifyOnSwitch' | 'dailyTokenBudget' | 'budgetAction' | 'budgetTimezone' | 'sources' | 'profiles'>> & {
     persistence?: PersistenceConfig;
 } & Record<string, unknown>;
 export declare function normalizeConfig(config: QuotaRouterConfig): Draft;
