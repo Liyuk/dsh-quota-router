@@ -219,7 +219,7 @@ curl -sD - -o /dev/null http://127.0.0.1:4098/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -H 'x-free-router-session: my-session-1' \
   -d '{"model":"free-best","messages":[{"role":"user","content":"ping"}],"max_tokens":4}' \
-  | grep -i '^x-free-router-\(model\|pinned\)'   # first call: pinned=false; second call: pinned=true, same model
+  | grep -iE '^x-free-router-(model|pinned)'   # first call: pinned=false; second call: pinned=true, same model
 ```
 
 ## Recipe: Vertical Capability Escalation (`coding` → `hard-coding`)
