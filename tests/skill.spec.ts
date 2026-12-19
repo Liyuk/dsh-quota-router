@@ -37,7 +37,8 @@ describe('bundled configure-quota-router skill', () => {
     })
     expect(candidate.resourceBase?.kind).toBe('directory')
     if (candidate.resourceBase?.kind === 'directory') {
-      expect(candidate.resourceBase.path).toMatch(/skills\/configure-quota-router\/?$/)
+      // fileURLToPath yields backslashes on Windows; compare with normalized separators.
+      expect(candidate.resourceBase.path.replace(/\\/g, '/')).toMatch(/skills\/configure-quota-router\/?$/)
     }
 
     const definition = await provider!.get(candidate, {})
