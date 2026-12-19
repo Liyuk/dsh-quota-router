@@ -195,6 +195,33 @@ quota-router:
 
 > **Note:** Replace model IDs (`auto`, `qoder-coder`, `mimo-v2.5`, etc.) with the exact model IDs registered by your installed provider pools in **DSH Models**. You can also invoke the bundled `configure-quota-router` skill in DSH to auto-discover your active providers and models.
 
+### Session affinity through `free-best-router` (header contract)
+
+`sessionCacheAffinity` pins a DSH session to the **source**. Behind the `free-best-router` source the concrete model is chosen per request, so the pin only reaches the upstream prompt/KV cache if the router is told which session is asking — that is what the forwarded `x-free-router-session` header does. Contract as shipped in [`free-best-router`](https://github.com/MajidAsghariTabrizi/free-best-router/pull/5) (opt-in; requests without the header behave exactly as before):
+
+- **Pin only after a successful completion.** The session is pinned to the concrete `provider/model` that last served it; a failover success re-pins to the new model.
+- **Honoured only while eligible.** A pin is used only if its model passes the same free-only / provider-health / cooldown filter as every other candidate; otherwise the request falls through to normal ranking.
+- **No exploration.** Requests carrying the header never take the router's exploration pick, from the first turn on.
+- **Bounded and process-local.** LRU of 10,000 sessions, 30-minute idle TTL, never persisted, identifiers never logged.
+
+| Pinned attempt fails with | Router behaviour |
+|---|---|
+| `5xx` / timeout | one retry on the pinned model, then normal ranking and re-pin on success |
+| `429` | no retry — immediate fall-through to the next eligible candidate |
+| other (transport, `4xx`, `404`) | normal classification, cooldown and bounded fallback |
+
+Response headers let the policy layer observe what happened: `x-free-router-pinned: true|false` (whether the **final** attempt was served by the pin), `x-free-router-model` (the concrete model used — compare it across turns to detect a moved pin), `x-free-router-explored` (always `false` for header-carrying requests).
+
+Quick check against a running router:
+
+```bash
+curl -sD - -o /dev/null http://127.0.0.1:4098/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'x-free-router-session: my-session-1' \
+  -d '{"model":"free-best","messages":[{"role":"user","content":"ping"}],"max_tokens":4}' \
+  | grep -i '^x-free-router-\(model\|pinned\)'   # first call: pinned=false; second call: pinned=true, same model
+```
+
 ## Recipe: Vertical Capability Escalation (`coding` → `hard-coding`)
 
 When a standard `coding` profile hits repeated failures or encounters a high-complexity keyword, you can escalate vertically to a stronger `hard-coding` profile and enable `notifyOnSwitch: true` to surface route switches:
